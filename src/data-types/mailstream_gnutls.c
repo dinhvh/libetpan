@@ -633,6 +633,8 @@ static int wait_write(mailstream_low * s)
   event = ssl_data->write_event;
   ResetEvent(event);
   WSAEventSelect(ssl_data->fd, event, FD_WRITE | FD_CLOSE);
+  /* The socket is blocking: it is always writable from our point of view. */
+  SetEvent(event);
   FD_SET(event, &fds_read);
   r = WaitForMultipleObjects(fds_read.fd_count, fds_read.fd_array, FALSE, timeout.tv_sec * 1000 + timeout.tv_usec / 1000);
   if (r < WAIT_OBJECT_0 || r >= WAIT_OBJECT_0 + fds_read.fd_count) {
@@ -648,7 +650,10 @@ static int wait_write(mailstream_low * s)
       WSAEventSelect(ssl_data->fd, event, 0);
       return -1;
     }
-    write_enabled = (events.lNetworkEvents & (FD_WRITE | FD_CLOSE)) != 0;
+    /* FD_WRITE is only re-recorded after send() fails with WSAEWOULDBLOCK,
+       which never happens on this blocking socket.  The event fired, so the
+       socket is writable; do not require FD_WRITE in the consumed record. */
+    write_enabled = 1;
   }
 	WSAEventSelect(ssl_data->fd, event, 0);
 #elif USE_POLL
