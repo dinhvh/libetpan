@@ -1,7 +1,6 @@
 /* Deterministic Winsock/TLS mocks; assembled by test_windows_write_wait.py. */
 #include <assert.h>
 #include <stddef.h>
-#include <sys/types.h>
 
 #define WIN32 1
 #define FALSE 0
@@ -23,6 +22,9 @@
 
 typedef unsigned long u_long;
 typedef int HANDLE;
+/* Only a signed byte count is needed by these mocks. Avoid POSIX headers,
+   which can also declare select types that conflict with the Windows mocks. */
+typedef ptrdiff_t ssize_t;
 typedef struct { int fd_count; int fd_array[4]; } fd_set;
 #define FD_ZERO(set) ((set)->fd_count = 0)
 #define FD_SET(fd, set) ((set)->fd_array[(set)->fd_count++] = (fd))
