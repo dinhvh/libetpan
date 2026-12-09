@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-BACKENDS = ("gnutls",)
+BACKENDS = ("gnutls", "openssl")
 
 
 def main():
