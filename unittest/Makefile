@@ -2,6 +2,8 @@ CC ?= cc
 
 TOP = ..
 
+include $(TOP)/unittest/config.mk
+
 CPPFLAGS += \
 	-DHAVE_CONFIG_H \
 	-I$(TOP) \
@@ -33,7 +35,6 @@ LDLIBS += -framework CoreFoundation -framework Foundation -liconv
 endif
 JSON_C_LDLIBS := $(shell pkg-config --libs json-c 2>/dev/null || printf '%s' "-ljson-c")
 OPENSSL_LDLIBS := $(shell pkg-config --libs openssl 2>/dev/null || printf '%s' "-lssl -lcrypto")
-RNP_LDLIBS := $(shell pkg-config --libs rnp 2>/dev/null || printf '%s' "-lrnp")
 XML2_CPPFLAGS := $(shell pkg-config --cflags libxml-2.0 2>/dev/null || { command -v xcrun >/dev/null 2>&1 && printf '%s' "-I$$(xcrun --show-sdk-path)/usr/include/libxml2" || printf '%s' "-I/usr/include/libxml2"; })
 XML2_LDLIBS := -lxml2
 TIDY_CPPFLAGS := $(shell pkg-config --cflags tidy 2>/dev/null || printf '%s' "-I$$(brew --prefix tidy-html5)/include") -I /usr/include/tidy
@@ -273,7 +274,8 @@ JMAP_BLOB_TEST_DEPS = $(JMAP_BLOB_TEST_SRCS) $(JMAP_FIXTURES) \
 JMAP_SESSION_TEST_DEPS = $(JMAP_SESSION_TEST_SRCS) $(JMAP_FIXTURES) \
 	common/test_case.h
 SMIME_TEST_DEPS = $(SMIME_TEST_SRCS) smime/fixtures/* common/test_case.h
-MAILPGP_TEST_DEPS = $(MAILPGP_TEST_SRCS) mailpgp/fixtures/* common/test_case.h
+MAILPGP_TEST_DEPS = $(MAILPGP_TEST_SRCS) mailpgp/fixtures/* common/test_case.h \
+	$(TOP)/config.h $(TOP)/unittest/config.mk
 
 
 .PHONY: all check check-public-headers check-xctest clean
@@ -423,7 +425,7 @@ $(SMIME_TEST): $(SMIME_TEST_DEPS) $(LIBETPAN_TEST_DEPENDENCY)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SMIME_TEST_SRCS) $(LDLIBS) $(OPENSSL_LDLIBS) -o $@
 
 $(MAILPGP_TEST): $(MAILPGP_TEST_DEPS) $(LIBETPAN_TEST_DEPENDENCY)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(MAILPGP_TEST_SRCS) $(LDLIBS) $(RNP_LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(RNP_CFLAGS) $(CFLAGS) $(MAILPGP_TEST_SRCS) $(LDLIBS) $(RNP_LDLIBS) -o $@
 
 clean:
 	rm -f $(IMAP_TEST) $(IMF_TEST) $(MIME_TEST) $(MIME_BUILDER_TEST)

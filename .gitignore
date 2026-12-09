@@ -127,6 +127,7 @@ xcuserdata/
 /stamp-h1
 /stamp-prepare
 /test-driver
+/unittest/config.mk
 /tests/Makefile
 /tests/Makefile.in
 /tests/*.log

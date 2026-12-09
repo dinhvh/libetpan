@@ -996,6 +996,7 @@ AC_CONFIG_FILES(Makefile
 		src/versioninfo.rc
 		doc/Makefile
 		tests/Makefile
+		unittest/config.mk
 		libetpan.pc)
 
 # We collect all files which could potentially install public header

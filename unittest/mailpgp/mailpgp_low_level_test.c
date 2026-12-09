@@ -29,6 +29,7 @@ static int check(int condition, const char * message)
   return 1;
 }
 
+#ifdef USE_PGP_RNP
 static int read_file(const char * filename, char ** result, size_t * result_len)
 {
   FILE * f;
@@ -96,6 +97,8 @@ static char * fixture_path(const char * filename)
   path[srcdir_len + strlen(fixture_dir) + filename_len] = '\0';
   return path;
 }
+
+#endif
 
 static struct mailmime * parse_message(const char * message)
 {
