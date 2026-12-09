@@ -632,7 +632,8 @@ static int wait_write(mailstream_low * s)
   FD_SET(cancellation_fd, &fds_read);
   event = ssl_data->write_event;
   ResetEvent(event);
-  WSAEventSelect(ssl_data->fd, event, FD_WRITE | FD_CLOSE);
+  if (WSAEventSelect(ssl_data->fd, event, FD_WRITE | FD_CLOSE) == SOCKET_ERROR)
+    return -1;
   FD_SET(event, &fds_read);
   r = WaitForMultipleObjects(fds_read.fd_count, fds_read.fd_array, FALSE, timeout.tv_sec * 1000 + timeout.tv_usec / 1000);
   if (r < WAIT_OBJECT_0 || r >= WAIT_OBJECT_0 + fds_read.fd_count) {
@@ -700,6 +701,33 @@ static ssize_t mailstream_low_ssl_write(mailstream_low * s,
   int r;
   
   ssl_data = (struct mailstream_ssl_data *) s->data;
+#ifdef WIN32
+  {
+    u_long nonblocking = 1;
+
+    /* Try the write before waiting: FD_WRITE is only recorded initially
+       and after send() returns WSAEWOULDBLOCK. */
+    if (ioctlsocket(ssl_data->fd, FIONBIO, &nonblocking) == SOCKET_ERROR)
+      return -1;
+    for (;;) {
+      if (mailstream_cancel_cancelled(ssl_data->cancel))
+        return -1;
+      r = gnutls_record_send(ssl_data->session, buf, count);
+      if (r > 0)
+        return r;
+      if (r == GNUTLS_E_INTERRUPTED)
+        continue;
+      if (r != GNUTLS_E_AGAIN)
+        return -1;
+      if (gnutls_record_get_direction(ssl_data->session))
+        r = wait_write(s);
+      else
+        r = wait_read(s);
+      if (r < 0)
+        return -1;
+    }
+  }
+#else
   r = wait_write(s);
   if (r <= 0)
     return r;
@@ -719,6 +747,7 @@ static ssize_t mailstream_low_ssl_write(mailstream_low * s,
   default:
     return r;
   }
+#endif
 }
 
 /* mailstream */

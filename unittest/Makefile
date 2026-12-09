@@ -286,6 +286,7 @@ libetpan:
 	cd .. && make
 
 check: all
+	@$(MAKE) check-windows-write-wait
 	@cd imap && ./imap_test
 	@cd imf && ./imf_test
 	@cd mime && ./mime_test
@@ -469,3 +470,7 @@ clean:
 	rm -rf $(JMAP_SESSION_TEST).dSYM
 	rm -rf $(SMIME_TEST).dSYM
 	rm -rf $(MAILPGP_TEST).dSYM
+
+.PHONY: check-windows-write-wait
+check-windows-write-wait:
+	CC="$(CC)" python3 mailstream-ssl/test_windows_write_wait.py

@@ -102,3 +102,6 @@ EXTRA_DIST += unittest/plaintext-rendering/data/input/icu-optional-iso-8859-16.e
 	unittest/plaintext-rendering/data/output/icu-optional-viscii.txt \
 	unittest/plaintext-rendering/data/input/icu-optional-koi8-t.eml \
 	unittest/plaintext-rendering/data/output/icu-optional-koi8-t.txt
+
+EXTRA_DIST += unittest/mailstream-ssl/test_windows_write_wait.py \
+	unittest/mailstream-ssl/windows_write_wait_mocks.c
