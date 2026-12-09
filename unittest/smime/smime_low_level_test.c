@@ -34,6 +34,7 @@ void smime_test_set_fixture_directory(const char * directory)
   smime_fixture_directory = copy;
 }
 
+#if defined(USE_SMIME_OPENSSL) || defined(USE_SMIME_APPLE)
 static char * fixture_path(const char * repository_path,
     const char * bundled_name)
 {
@@ -54,6 +55,8 @@ static char * fixture_path(const char * repository_path,
   strcat(path, bundled_name);
   return path;
 }
+
+#endif
 
 static char * existing_path(const char * filename)
 {
