@@ -179,7 +179,8 @@ static void characters_parsed(void * context, const xmlChar * ch, int len)
 
   if (!state->enabled)
     return;
-  text = malloc((size_t) len + 1);
+  /* Allow a trailing space and its terminator after whitespace collapsing. */
+  text = malloc((size_t) len + 2);
   assert(text != NULL);
   memcpy(text, ch, (size_t) len);
   text[len] = '\0';
