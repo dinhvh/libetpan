@@ -371,6 +371,11 @@ static struct mailstream_ssl_data * ssl_data_new_full(int fd, time_t timeout,
   
   SSL_CTX_set_app_data(tmp_ctx, ssl_context);
   SSL_CTX_set_client_cert_cb(tmp_ctx, mailstream_openssl_client_cert_cb);
+
+  /* Verify the peer by default, against the system trust store. Applications
+   * that call mailstream_ssl_set_server_certicate() replace the store. */
+  SSL_CTX_set_default_verify_paths(tmp_ctx);
+  SSL_CTX_set_verify(tmp_ctx, SSL_VERIFY_PEER, NULL);
   ssl_conn = (SSL *) SSL_new(tmp_ctx);
   if (ssl_conn == NULL)
     goto free_ctx;
@@ -383,10 +388,21 @@ static struct mailstream_ssl_data * ssl_data_new_full(int fd, time_t timeout,
 #if (OPENSSL_VERSION_NUMBER >= 0x10000000L)
   if (ssl_context != NULL && ssl_context->server_name != NULL) {
     r = SSL_set_tlsext_host_name(ssl_conn, ssl_context->server_name);
-    free(ssl_context->server_name);
-    ssl_context->server_name = NULL;
     if (r != 1)
       goto free_ssl_conn;
+    /* Bind the certificate to the name we are connecting to. Without this the
+     * handshake accepts any certificate issued by a trusted CA, whatever name
+     * it carries. */
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    if (SSL_set1_host(ssl_conn, ssl_context->server_name) != 1)
+      goto free_ssl_conn;
+#else
+    if (X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl_conn),
+        ssl_context->server_name, 0) != 1)
+      goto free_ssl_conn;
+#endif
+    free(ssl_context->server_name);
+    ssl_context->server_name = NULL;
   }
 #endif /* (OPENSSL_VERSION_NUMBER >= 0x10000000L) */
 
