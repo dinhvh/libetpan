@@ -96,6 +96,8 @@ struct mailstream_ssl_context
   gnutls_x509_crt_t client_x509;
   gnutls_x509_privkey_t client_pkey;
   gnutls_certificate_credentials_t gnutls_credentials;
+  gnutls_certificate_credentials_t credentials;
+  char * server_name;
 };
 
 struct mailstream_ssl_server_name_callback_data {
@@ -285,11 +287,18 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
   
   if (callback != NULL) {
     ssl_context = mailstream_ssl_context_new(session, fd);
+    if (ssl_context != NULL)
+      ssl_context->credentials = xcred;
     callback(ssl_context, cb_data);
   }
   
   gnutls_session_set_ptr(session, ssl_context);
   gnutls_credentials_set(session, GNUTLS_CRD_CERTIFICATE, xcred);
+#if GNUTLS_VERSION_NUMBER >= 0x030014
+  /* Applications that call mailstream_gnutls_ssl_set_server_certicate()
+   * replace this store. */
+  gnutls_certificate_set_x509_system_trust(xcred);
+#endif
 #if GNUTLS_VERSION_NUMBER <= 0x020c00
   gnutls_certificate_client_set_retrieve_function(xcred, mailstream_gnutls_client_cert_cb);
 #else
@@ -316,6 +325,19 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
   }
 #if GNUTLS_VERSION_NUMBER >= 0x030100
 	gnutls_handshake_set_timeout(session, timeout_value);
+#endif
+
+#if GNUTLS_VERSION_NUMBER >= 0x030104
+  /* Verify the peer chain against the configured trust store, and bind the
+   * certificate to the name we asked for when the caller supplied one. */
+  {
+    const char * verify_name = NULL;
+
+    if (ssl_context != NULL && ssl_context->server_name != NULL &&
+        ssl_context->server_name[0] != '\0')
+      verify_name = ssl_context->server_name;
+    gnutls_session_set_verify_cert(session, verify_name, 0);
+  }
 #endif
 
   do {
@@ -958,8 +980,33 @@ int mailstream_gnutls_ssl_set_client_private_key_data(struct mailstream_ssl_cont
 int mailstream_gnutls_ssl_set_server_certicate(struct mailstream_ssl_context * ssl_context, 
     char * CAfile, char * CApath)
 {
-  /* not implemented */
-  return -1;
+  int r;
+
+  if (ssl_context == NULL || ssl_context->credentials == NULL)
+    return -1;
+  if (CAfile == NULL && CApath == NULL)
+    return -1;
+
+  if (CAfile != NULL) {
+    r = gnutls_certificate_set_x509_trust_file(ssl_context->credentials,
+        CAfile, GNUTLS_X509_FMT_PEM);
+    if (r < 0)
+      return -1;
+  }
+
+  if (CApath != NULL) {
+#if GNUTLS_VERSION_NUMBER >= 0x030306
+    r = gnutls_certificate_set_x509_trust_dir(ssl_context->credentials,
+        CApath, GNUTLS_X509_FMT_PEM);
+    if (r < 0)
+      return -1;
+#else
+    (void) r;
+    return -1;
+#endif
+  }
+
+  return 0;
 }
 
 LIBETPAN_EXPORT
@@ -967,6 +1014,11 @@ int mailstream_gnutls_ssl_set_server_name(struct mailstream_ssl_context * ssl_co
     const char * hostname)
 {
   int r = -1;
+  char * name;
+
+  name = strdup(hostname != NULL ? hostname : "");
+  if (name == NULL)
+    return -1;
 
   if (hostname != NULL) {
     r = gnutls_server_name_set(ssl_context->session, GNUTLS_NAME_DNS, hostname, strlen(hostname));
@@ -974,6 +1026,14 @@ int mailstream_gnutls_ssl_set_server_name(struct mailstream_ssl_context * ssl_co
   else {
     r = gnutls_server_name_set(ssl_context->session, GNUTLS_NAME_DNS, "", 0U);
   }
+
+  if (r < 0) {
+    free(name);
+    return r;
+  }
+
+  free(ssl_context->server_name);
+  ssl_context->server_name = name;
 
   return r;
 }
@@ -995,6 +1055,8 @@ static struct mailstream_ssl_context * mailstream_ssl_context_new(gnutls_session
   ssl_ctx->session = session;
   ssl_ctx->client_x509 = NULL;
   ssl_ctx->client_pkey = NULL;
+  ssl_ctx->credentials = NULL;
+  ssl_ctx->server_name = NULL;
   ssl_ctx->fd = fd;
   
   return ssl_ctx;
@@ -1007,6 +1069,7 @@ static void mailstream_ssl_context_free(struct mailstream_ssl_context * ssl_ctx)
       gnutls_x509_crt_deinit(ssl_ctx->client_x509);
     if (ssl_ctx->client_pkey)
       gnutls_x509_privkey_deinit(ssl_ctx->client_pkey);
+    free(ssl_ctx->server_name);
     free(ssl_ctx);
   }
 }
