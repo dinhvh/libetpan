@@ -730,6 +730,37 @@ static void check_mime_parse_depth_limit(void)
   mmap_string_free(input);
 }
 
+static void check_rfc2231_many_parameters_bounded(void)
+{
+  struct mailmime_content * content;
+  MMAPString * input;
+  size_t indx;
+  int i;
+  int r;
+
+  /* A header carrying thousands of distinct RFC 2231 continuation
+     parameters used to make parameter normalization run in quadratic
+     time, which a remote sender could abuse for denial of service. It
+     must now parse in bounded time; a regression would make this test
+     hang rather than fail. */
+  input = mmap_string_new("text/plain");
+  assert(input != NULL);
+  for (i = 0 ; i < 20000 ; i ++) {
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), ";a%d*0*=UTF-8''v", i);
+    assert(n > 0 && n < (int) sizeof(buf));
+    assert(mmap_string_append(input, buf) != NULL);
+  }
+
+  indx = 0;
+  content = NULL;
+  r = mailmime_content_parse(input->str, input->len, &indx, &content);
+  assert(r == MAILIMF_NO_ERROR);
+  assert(content != NULL);
+  mailmime_content_free(content);
+  mmap_string_free(input);
+}
+
 struct mime_parser_case {
   const char * name;
   void (* run)(void);
@@ -742,6 +773,7 @@ static const struct mime_parser_case parser_cases[] = {
   { "encoded structured field recovery", check_encoded_structured_field_recovery },
   { "RFC 2231 content type parameters", check_rfc2231_content_type_parameters },
   { "RFC 2231 disposition filename", check_rfc2231_content_disposition_filename },
+  { "RFC 2231 many parameters bounded", check_rfc2231_many_parameters_bounded },
   { "transfer decoders", check_transfer_decoders },
   { "RFC 2047 encoded words", check_rfc2047_encoded_words },
   { "RFC 822 multipart file", check_rfc822_multipart_file },

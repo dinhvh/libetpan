@@ -9,12 +9,21 @@
 #include "mailmime_rfc2231.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "charconv.h"
 #include "mailmime_types.h"
 #include "mmapstring.h"
+
+/* Upper bound on the number of raw parameters that RFC 2231
+   normalization will process. Reassembling continuation parameters is
+   quadratic in the number of parameters, so a crafted header carrying
+   thousands of them can pin a CPU core for tens of seconds (a form of
+   denial of service). Legitimate headers only ever use a handful, so a
+   generous cap leaves real parsing unchanged while bounding the work. */
+#define MAILMIME_RFC2231_MAX_PARAMETERS 1000
 
 struct rfc2231_name {
   char * base;
@@ -130,6 +139,10 @@ static int rfc2231_name_parse(const char * name, struct rfc2231_name * info)
 
   section = 0;
   while (isdigit((unsigned char) * p)) {
+    /* Guard against signed overflow of the section counter on an
+       over-long run of digits; such a name is not a valid section. */
+    if (section > (INT_MAX - 9) / 10)
+      return MAILIMF_NO_ERROR;
     section = section * 10 + (* p - '0');
     p ++;
   }
@@ -457,6 +470,12 @@ int mailmime_rfc2231_normalize_parameters(
   clist /* char * */ * seen;
   clistiter * cur;
   int res;
+
+  /* Bound the quadratic cost of continuation reassembly on crafted
+     headers. See MAILMIME_RFC2231_MAX_PARAMETERS above. Above the cap we
+     leave the raw parameters in place rather than normalizing them. */
+  if (clist_count(parameters) > MAILMIME_RFC2231_MAX_PARAMETERS)
+    return MAILIMF_NO_ERROR;
 
   seen = clist_new();
   if (seen == NULL)
