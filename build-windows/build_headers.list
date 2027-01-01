@@ -13,6 +13,8 @@ src\data-types\mailstream_helper.h
 src\data-types\mailstream_low.h
 src\data-types\mailstream_socket.h
 src\data-types\mailstream_ssl.h
+src\data-types\mailstream_tls.h
+src\data-types\mailstream_tls_apple.h
 src\data-types\mailstream_types.h
 src\data-types\mmapstring.h
 src\driver\implementation\data-message\data_message_driver.h

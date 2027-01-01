@@ -59,6 +59,8 @@ extern "C" {
 #include <libetpan/mailstream_low.h>
 #include <libetpan/mailstream_socket.h>
 #include <libetpan/mailstream_ssl.h>
+#include <libetpan/mailstream_tls.h>
+#include <libetpan/mailstream_tls_apple.h>
 #include <libetpan/mailstream_types.h>
 #include <libetpan/mmapstring.h>
 

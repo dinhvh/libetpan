@@ -43,6 +43,8 @@ etpaninclude_HEADERS = \
 	mailstream_low.h \
 	mailstream_socket.h \
 	mailstream_ssl.h \
+	mailstream_tls.h \
+	mailstream_tls_apple.h \
 	mailstream_types.h \
 	mmapstring.h
 
