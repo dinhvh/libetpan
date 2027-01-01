@@ -758,7 +758,17 @@ int mailstream_ssl_connect_with_options(const char * server, uint16_t port,
     goto done;
   }
   if (mailstream_ssl_get_backend() == MAILSTREAM_SSL_BACKEND_CFNETWORK) {
-    status = MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+    mailstream * cf = mailstream_cfstream_open_timeout(server, port, timeout);
+    if (!cf) {
+      status = MAILSTREAM_TLS_ERROR_CONNECTION;
+      goto done;
+    }
+    status = mailstream_cfstream_set_tls_options(cf, o, *result);
+    if (status) {
+      mailstream_close(cf);
+    } else {
+      *out = cf;
+    }
     goto done;
   }
   fd = mail_tcp_connect_timeout(server, port, timeout);
@@ -795,8 +805,15 @@ int mailstream_tls_upgrade_with_options(mailstream ** stream, time_t timeout,
   if (status) {
     goto done;
   }
-  if (old->driver == mailstream_cfstream_driver ||
-      mailstream_ssl_get_backend() == MAILSTREAM_SSL_BACKEND_CFNETWORK) {
+  if (old->driver == mailstream_cfstream_driver) {
+    if (mailstream_ssl_get_backend() != MAILSTREAM_SSL_BACKEND_CFNETWORK) {
+      status = MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+    } else {
+      status = mailstream_cfstream_set_tls_options(*stream, o, *result);
+    }
+    goto done;
+  }
+  if (mailstream_ssl_get_backend() == MAILSTREAM_SSL_BACKEND_CFNETWORK) {
     status = MAILSTREAM_TLS_ERROR_UNSUPPORTED;
     goto done;
   }

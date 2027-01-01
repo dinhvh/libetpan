@@ -34,6 +34,8 @@
 #endif
 
 #include "mailstream_cfstream.h"
+#include "mailstream_tls_internal.h"
+#include "mailstream_tls_apple.h"
 
 #if HAVE_CFNETWORK
 #include <CoreFoundation/CoreFoundation.h>
@@ -112,7 +114,9 @@ struct mailstream_cfstream_data {
   
   CFRunLoopRef runloop;
   pthread_mutex_t runloop_lock;
-  
+
+  struct mailstream_tls_context tls;
+  int tls_rejected;
   int ssl_enabled;
   int ssl_level;
   int ssl_is_server;
@@ -170,7 +174,11 @@ static struct mailstream_cfstream_data * cfstream_data_new(CFReadStreamRef readS
   struct mailstream_cfstream_data * cfstream_data;
   
   cfstream_data = (struct mailstream_cfstream_data * ) malloc(sizeof(* cfstream_data));
+  if (!cfstream_data) {
+    return NULL;
+  }
   memset(cfstream_data, 0, sizeof(* cfstream_data));
+  mailstream_tls_context_init(&cfstream_data->tls);
   cfstream_data->readStream = (CFReadStreamRef) CFRetain(readStream);
   cfstream_data->writeStream = (CFWriteStreamRef) CFRetain(writeStream);
   cfstream_data->ssl_level = MAILSTREAM_CFSTREAM_SSL_LEVEL_NEGOCIATED_SSL;
@@ -184,6 +192,7 @@ static void cfstream_data_free(struct mailstream_cfstream_data * cfstream_data)
   cfstream_data_close(cfstream_data);
   pthread_mutex_destroy(&cfstream_data->runloop_lock);
   free(cfstream_data->ssl_peer_name);
+  mailstream_tls_context_clear(&cfstream_data->tls);
   free(cfstream_data);
 }
 
@@ -216,7 +225,16 @@ static int cfstream_evaluate_trust(SecTrustRef secTrust)
     return trusted ? 0 : -1;
   }
 
-  return -1;
+  {
+    SecTrustResultType result;
+    if (SecTrustEvaluate(secTrust, &result) != errSecSuccess) {
+      return -1;
+    }
+    return result == kSecTrustResultProceed ||
+                   result == kSecTrustResultUnspecified
+               ? 0
+               : -1;
+  }
 }
 
 static CFArrayRef cfstream_copy_trust_certificates(SecTrustRef secTrust)
@@ -224,7 +242,23 @@ static CFArrayRef cfstream_copy_trust_certificates(SecTrustRef secTrust)
   if (__builtin_available(macOS 12.0, iOS 15.0, *))
     return SecTrustCopyCertificateChain(secTrust);
 
-  return NULL;
+  {
+    CFIndex i, count = SecTrustGetCertificateCount(secTrust);
+    CFMutableArrayRef certs =
+        CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    if (!certs) {
+      return NULL;
+    }
+    for (i = 0; i < count; i++) {
+      SecCertificateRef cert = SecTrustGetCertificateAtIndex(secTrust, i);
+      if (!cert) {
+        CFRelease(certs);
+        return NULL;
+      }
+      CFArrayAppendValue(certs, cert);
+    }
+    return certs;
+  }
 }
 #endif
 
@@ -869,6 +903,9 @@ static ssize_t mailstream_low_cfstream_read(mailstream_low * s,
   int r;
   
   cfstream_data = (struct mailstream_cfstream_data *) s->data;
+  if (cfstream_data->tls_rejected) {
+    return -1;
+  }
   cfstream_data->readBuffer = buf;
   cfstream_data->readBufferSize = count;
   
@@ -904,6 +941,9 @@ static ssize_t mailstream_low_cfstream_write(mailstream_low * s,
   int r;
   
   cfstream_data = (struct mailstream_cfstream_data *) s->data;
+  if (cfstream_data->tls_rejected) {
+    return -1;
+  }
   cfstream_data->writeBuffer = buf;
   cfstream_data->writeBufferSize = count;
   
@@ -983,6 +1023,22 @@ int mailstream_cfstream_set_ssl_enabled(mailstream * s, int ssl_enabled)
   CFIndex count;
   
   cfstream_data = (struct mailstream_cfstream_data *) s->low->data;
+  cfstream_data->tls_rejected = 1;
+  if (!cfstream_data->tls.options) {
+    cfstream_data->tls.active =
+        mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE;
+    if (mailstream_tls_string(
+            &cfstream_data->tls.name, cfstream_data->ssl_peer_name)) {
+      return -1;
+    }
+  }
+  if (mailstream_tls_context_prepare(
+          &cfstream_data->tls, MAILSTREAM_SSL_BACKEND_CFNETWORK)) {
+    return -1;
+  }
+  if (!ssl_enabled && cfstream_data->tls.options) {
+    return -1;
+  }
   cfstream_data->ssl_enabled = ssl_enabled;
   if (ssl_enabled) {
     CFMutableDictionaryRef settings;
@@ -1005,8 +1061,9 @@ int mailstream_cfstream_set_ssl_enabled(mailstream * s, int ssl_enabled)
         CFDictionarySetValue(settings, kCFStreamSSLLevel, kCFStreamSocketSecurityLevelNegotiatedSSL);
         break;
     }
-    
-    if (cfstream_data->ssl_certificate_verification_mask != 0) {
+
+    if (cfstream_data->tls.options ||
+        cfstream_data->ssl_certificate_verification_mask != 0) {
       CFDictionarySetValue(settings, kCFStreamSSLValidatesCertificateChain, kCFBooleanFalse);
     }
 
@@ -1016,9 +1073,20 @@ int mailstream_cfstream_set_ssl_enabled(mailstream * s, int ssl_enabled)
       if (peerName != NULL)
         CFDictionarySetValue(settings, kCFStreamSSLPeerName, peerName);
     }
-    
-    CFReadStreamSetProperty(cfstream_data->readStream, kCFStreamPropertySSLSettings, settings);
-    CFWriteStreamSetProperty(cfstream_data->writeStream, kCFStreamPropertySSLSettings, settings);
+
+    Boolean readOK = CFReadStreamSetProperty(
+        cfstream_data->readStream, kCFStreamPropertySSLSettings, settings);
+    Boolean writeOK = CFWriteStreamSetProperty(
+        cfstream_data->writeStream, kCFStreamPropertySSLSettings, settings);
+    if (!readOK || !writeOK) {
+      if (peerName) {
+        CFRelease(peerName);
+      }
+      CFRelease(settings);
+      mailstream_tls_context_fail(
+          &cfstream_data->tls, MAILSTREAM_TLS_ERROR_CONFIGURATION);
+      return -1;
+    }
     if (peerName != NULL)
       CFRelease(peerName);
     CFRelease(settings);
@@ -1074,7 +1142,13 @@ int mailstream_cfstream_set_ssl_enabled(mailstream * s, int ssl_enabled)
     
     break;
   }
-  
+  if (cfstream_data->tls.options &&
+      mailstream_tls_context_check(&cfstream_data->tls,
+          mailstream_low_cfstream_get_certificate_chain(s->low),
+          MAILSTREAM_SSL_BACKEND_CFNETWORK)) {
+    return -1;
+  }
+  cfstream_data->tls_rejected = 0;
   return 0;
 #else
   return -1;
@@ -1319,5 +1393,197 @@ mailstream_low_cfstream_get_certificate_chain(mailstream_low * s)
   return result;
 #else
   return NULL;
+#endif
+}
+
+/* Portable policy adapter for the CFNetwork backend. */
+#if HAVE_CFNETWORK
+static int tls_apple_certificates(const carray * chain, CFMutableArrayRef * out)
+{
+  unsigned int i;
+  *out = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+  if (!*out) {
+    return MAILSTREAM_TLS_ERROR_MEMORY;
+  }
+  for (i = 0; chain && i < carray_count((carray *) chain); i++) {
+    MMAPString * s = carray_get((carray *) chain, i);
+    CFDataRef bytes = CFDataCreate(NULL, (const UInt8 *) s->str, s->len);
+    SecCertificateRef cert =
+        bytes ? SecCertificateCreateWithData(NULL, bytes) : NULL;
+    if (bytes) {
+      CFRelease(bytes);
+    }
+    if (!cert) {
+      CFRelease(*out);
+      *out = NULL;
+      return MAILSTREAM_TLS_ERROR_CONFIGURATION;
+    }
+    CFArrayAppendValue(*out, cert);
+    CFRelease(cert);
+  }
+  return 0;
+}
+
+static int tls_apple_trust(
+    const carray * chain, const mailstream_tls_options * o, SecTrustRef * trust)
+{
+  CFMutableArrayRef certs = NULL, anchors = NULL;
+  CFStringRef hostname = NULL;
+  SecPolicyRef policy = NULL;
+  int status;
+  *trust = NULL;
+  if (!o || !o->peer_name || !chain || !carray_count((carray *) chain)) {
+    return MAILSTREAM_TLS_ERROR_EVALUATION;
+  }
+  if (o->ca_file || o->ca_path) {
+    return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+  }
+  status = tls_apple_certificates(chain, &certs);
+  if (status) {
+    goto done;
+  }
+  hostname =
+      CFStringCreateWithCString(NULL, o->peer_name, kCFStringEncodingUTF8);
+  if (!hostname) {
+    status = MAILSTREAM_TLS_ERROR_ARGUMENT;
+    goto done;
+  }
+  policy = SecPolicyCreateSSL(true, hostname);
+  if (!policy) {
+    status = MAILSTREAM_TLS_ERROR_MEMORY;
+    goto done;
+  }
+  if (SecTrustCreateWithCertificates(certs, policy, trust) != errSecSuccess) {
+    status = MAILSTREAM_TLS_ERROR_EVALUATION;
+    goto done;
+  }
+  if (o->trust_source != MAILSTREAM_TLS_TRUST_DEFAULT) {
+    if (o->trust_source == MAILSTREAM_TLS_TRUST_CUSTOM_ONLY &&
+        !carray_count(o->anchors)) {
+      status = MAILSTREAM_TLS_ERROR_CONFIGURATION;
+      goto done;
+    }
+    status = tls_apple_certificates(o->anchors, &anchors);
+    if (status) {
+      goto done;
+    }
+    if (SecTrustSetAnchorCertificates(*trust, anchors) != errSecSuccess ||
+        SecTrustSetAnchorCertificatesOnly(
+            *trust, o->trust_source == MAILSTREAM_TLS_TRUST_CUSTOM_ONLY) !=
+            errSecSuccess) {
+      status = MAILSTREAM_TLS_ERROR_CONFIGURATION;
+    }
+  }
+done:
+  if (certs) {
+    CFRelease(certs);
+  }
+  if (anchors) {
+    CFRelease(anchors);
+  }
+  if (hostname) {
+    CFRelease(hostname);
+  }
+  if (policy) {
+    CFRelease(policy);
+  }
+  if (status && *trust) {
+    CFRelease(*trust);
+    *trust = NULL;
+  }
+  return status;
+}
+#endif
+int mailstream_tls_verify_apple(const carray * chain,
+    const mailstream_tls_options * o, mailstream_tls_result * r)
+{
+#if HAVE_CFNETWORK
+  SecTrustRef trust = NULL;
+  int status = tls_apple_trust(chain, o, &trust);
+  if (status) {
+    return status;
+  }
+  if (__builtin_available(macOS 10.14, iOS 12.0, *)) {
+    CFErrorRef error = NULL;
+    Boolean trusted = SecTrustEvaluateWithError(trust, &error);
+    r->native_error = error ? CFErrorGetCode(error) : 0;
+    if (error) {
+      CFRelease(error);
+    }
+    status = trusted ? 0 : MAILSTREAM_TLS_ERROR_CERTIFICATE;
+  } else {
+    SecTrustResultType verdict;
+    OSStatus error = SecTrustEvaluate(trust, &verdict);
+    r->native_error = error;
+    if (error != errSecSuccess) {
+      status = MAILSTREAM_TLS_ERROR_EVALUATION;
+    } else {
+      status = (verdict == kSecTrustResultProceed ||
+                   verdict == kSecTrustResultUnspecified)
+                   ? 0
+                   : MAILSTREAM_TLS_ERROR_CERTIFICATE;
+    }
+  }
+  /* Native aggregate errors do not promise a complete set of overridable
+   * failures. Preserve native error and do not permit portable exceptions. */
+  if (status == MAILSTREAM_TLS_ERROR_CERTIFICATE) {
+    r->failures = MAILSTREAM_TLS_FAILURE_OTHER;
+  }
+  CFRelease(trust);
+  return status;
+#else
+  (void) chain;
+  (void) o;
+  (void) r;
+  return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+#endif
+}
+#ifdef __APPLE__
+int mailstream_tls_result_copy_sec_trust(
+    const mailstream_tls_result * r, SecTrustRef * trust)
+{
+  if (!trust) {
+    return MAILSTREAM_TLS_ERROR_ARGUMENT;
+  }
+  *trust = NULL;
+#if HAVE_CFNETWORK
+  if (!r || !r->backend_set || r->backend != MAILSTREAM_SSL_BACKEND_CFNETWORK) {
+    return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+  }
+  return tls_apple_trust(r->chain, r->policy, trust);
+#else
+  (void) r;
+  return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+#endif
+}
+#endif
+int mailstream_cfstream_set_tls_options(
+    mailstream * s, const mailstream_tls_options * o, mailstream_tls_result * r)
+{
+#if HAVE_CFNETWORK
+  struct mailstream_cfstream_data * d;
+  int status;
+  if (!s || !o || s->low->driver != mailstream_cfstream_driver) {
+    return MAILSTREAM_TLS_ERROR_ARGUMENT;
+  }
+  if (o->client_cert || o->client_key) {
+    return mailstream_tls_result_status(r, MAILSTREAM_TLS_ERROR_UNSUPPORTED);
+  }
+  d = s->low->data;
+  d->tls.options = o;
+  d->tls.result = r;
+  mailstream_cfstream_set_ssl_peer_name(
+      s, o->server_name_set ? o->server_name : o->peer_name);
+  status = mailstream_cfstream_set_ssl_enabled(s, 1);
+  d->tls.options = NULL;
+  d->tls.result = NULL;
+  return status < 0 ? (r && r->status != MAILSTREAM_TLS_OK
+                              ? r->status
+                              : MAILSTREAM_TLS_ERROR_HANDSHAKE)
+                    : 0;
+#else
+  (void) s;
+  (void) o;
+  return mailstream_tls_result_status(r, MAILSTREAM_TLS_ERROR_UNSUPPORTED);
 #endif
 }

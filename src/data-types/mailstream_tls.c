@@ -585,15 +585,6 @@ int mailstream_tls_verify_gnutls(const carray * c,
   (void) r;
   return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
 }
-
-int mailstream_tls_verify_apple(const carray * c,
-    const mailstream_tls_options * o, mailstream_tls_result * r)
-{
-  (void) c;
-  (void) o;
-  (void) r;
-  return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
-}
 #endif
 int mailstream_tls_exception_create(const mailstream_tls_result * r,
     unsigned int f, mailstream_tls_exception ** e)

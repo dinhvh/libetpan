@@ -201,3 +201,8 @@ jmap_sample_SOURCES = jmap-sample.c
 
 EXTRA_DIST += generate-charconv-icu-data.py generate-charconv-charset-fixtures.py \
 	generate-charconv-apple-fixtures.py
+
+noinst_PROGRAMS += tls-policy-client
+tls_policy_client_SOURCES = tls-policy-client.c
+tls_policy_client_LDADD = $(top_builddir)/src/libetpan.la
+EXTRA_DIST += tls-policy-test.py
