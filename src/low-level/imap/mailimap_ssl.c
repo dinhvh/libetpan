@@ -99,3 +99,23 @@ int mailimap_ssl_connect_voip(mailimap * f, const char * server, uint16_t port, 
   (void) voip_enabled;
   return mailimap_ssl_connect(f, server, port);
 }
+
+int mailimap_ssl_connect_with_options(mailimap * session, const char * server,
+    uint16_t port, const mailstream_tls_options * options,
+    mailstream_tls_result ** result)
+{
+  mailstream * stream = NULL;
+  int status;
+  if (result) {
+    *result = NULL;
+  }
+  if (!session || !result) {
+    return MAILIMAP_ERROR_SSL;
+  }
+  status = mailstream_ssl_connect_with_options(server, port ? port : 993,
+      session->imap_timeout, options, &stream, result);
+  if (status) {
+    return MAILIMAP_ERROR_SSL;
+  }
+  return mailimap_connect(session, stream);
+}

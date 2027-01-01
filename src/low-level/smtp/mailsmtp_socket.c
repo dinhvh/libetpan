@@ -150,3 +150,22 @@ static int mailsmtp_cfsocket_starttls(mailsmtp * session, const char * server_na
   
   return MAILSMTP_NO_ERROR;
 }
+
+int mailsmtp_socket_starttls_with_options(mailsmtp * session,
+    const mailstream_tls_options * options, mailstream_tls_result ** result)
+{
+  int status;
+  if (result) {
+    *result = NULL;
+  }
+  if (!session || !session->stream || !result) {
+    return MAILSMTP_ERROR_STREAM;
+  }
+  status = mailesmtp_starttls(session);
+  if (status != MAILSMTP_NO_ERROR) {
+    return status;
+  }
+  status = mailstream_tls_upgrade_with_options(
+      &session->stream, session->smtp_timeout, options, result);
+  return status ? MAILSMTP_ERROR_SSL : MAILSMTP_NO_ERROR;
+}

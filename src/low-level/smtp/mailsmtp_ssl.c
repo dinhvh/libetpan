@@ -86,3 +86,23 @@ int mailsmtp_ssl_connect_with_callback(mailsmtp * session,
 
   return mailsmtp_connect(session, stream);
 }
+
+int mailsmtp_ssl_connect_with_options(mailsmtp * session, const char * server,
+    uint16_t port, const mailstream_tls_options * options,
+    mailstream_tls_result ** result)
+{
+  mailstream * stream = NULL;
+  int status;
+  if (result) {
+    *result = NULL;
+  }
+  if (!session || !result) {
+    return MAILSMTP_ERROR_SSL;
+  }
+  status = mailstream_ssl_connect_with_options(server, port ? port : 465,
+      session->smtp_timeout, options, &stream, result);
+  if (status) {
+    return MAILSMTP_ERROR_SSL;
+  }
+  return mailsmtp_connect(session, stream);
+}

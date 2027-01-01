@@ -80,11 +80,14 @@
 #endif
 
 #include "mailstream_cancel.h"
+#include "mailstream_tls_internal.h"
 
 struct mailstream_socket_data {
   int fd;
   struct mailstream_cancel * cancel;
   int use_read;
+  char * peer_name;
+  uint16_t peer_port;
 #ifdef WIN32
   HANDLE read_event;
   HANDLE write_event;
@@ -131,6 +134,8 @@ static struct mailstream_socket_data * socket_data_new(int fd)
     goto err;
   
   socket_data->fd = fd;
+  socket_data->peer_name = NULL;
+  socket_data->peer_port = 0;
   socket_data->use_read = 0;
 #ifdef WIN32
   socket_data->read_event = CreateEvent(NULL, TRUE, FALSE, NULL);
@@ -165,6 +170,7 @@ static struct mailstream_socket_data * socket_data_new(int fd)
 
 static void socket_data_free(struct mailstream_socket_data * socket_data)
 {
+  free(socket_data->peer_name);
   mailstream_cancel_free(socket_data->cancel);
 #ifdef WIN32
   CloseHandle(socket_data->read_event);
@@ -549,6 +555,18 @@ mailstream * mailstream_socket_connect_timeout(const char * server,
     return NULL;
   }
 
+  {
+    struct mailstream_socket_data * data = stream->low->data;
+    data->peer_name = strdup(server);
+    data->peer_port = port;
+    if (!data->peer_name) {
+      mailstream_close(stream);
+      if (error) {
+        *error = MAILSTREAM_SOCKET_CONNECT_ERROR_MEMORY;
+      }
+      return NULL;
+    }
+  }
   if (error != NULL)
     * error = MAILSTREAM_SOCKET_CONNECT_NO_ERROR;
   return stream;
@@ -578,4 +596,26 @@ static struct mailstream_cancel * mailstream_low_socket_get_cancel(mailstream_lo
   
   socket_data = (struct mailstream_socket_data *) s->data;
   return socket_data->cancel;
+}
+
+const char * mailstream_socket_peer_name(mailstream * s, uint16_t * port)
+{
+  struct mailstream_socket_data * data;
+  if (port) {
+    *port = 0;
+  }
+  if (!s || !s->low) {
+    return NULL;
+  }
+  if (s->low->driver == mailstream_cfstream_driver) {
+    return mailstream_cfstream_peer_name(s, port);
+  }
+  if (s->low->driver != mailstream_socket_driver) {
+    return NULL;
+  }
+  data = s->low->data;
+  if (port) {
+    *port = data->peer_port;
+  }
+  return data->peer_name;
 }

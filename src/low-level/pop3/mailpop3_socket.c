@@ -159,3 +159,22 @@ static int mailpop3_cfsocket_starttls(mailpop3 * f, const char * server_name)
   
   return MAILPOP3_NO_ERROR;
 }
+
+int mailpop3_socket_starttls_with_options(mailpop3 * session,
+    const mailstream_tls_options * options, mailstream_tls_result ** result)
+{
+  int status;
+  if (result) {
+    *result = NULL;
+  }
+  if (!session || !session->pop3_stream || !result) {
+    return MAILPOP3_ERROR_STREAM;
+  }
+  status = mailpop3_stls(session);
+  if (status != MAILPOP3_NO_ERROR) {
+    return status;
+  }
+  status = mailstream_tls_upgrade_with_options(
+      &session->pop3_stream, session->pop3_timeout, options, result);
+  return status ? MAILPOP3_ERROR_SSL : MAILPOP3_NO_ERROR;
+}

@@ -83,3 +83,23 @@ int mailpop3_ssl_connect_with_callback(mailpop3 * f, const char * server, uint16
 
   return mailpop3_connect(f, stream);
 }
+
+int mailpop3_ssl_connect_with_options(mailpop3 * session, const char * server,
+    uint16_t port, const mailstream_tls_options * options,
+    mailstream_tls_result ** result)
+{
+  mailstream * stream = NULL;
+  int status;
+  if (result) {
+    *result = NULL;
+  }
+  if (!session || !result) {
+    return MAILPOP3_ERROR_SSL;
+  }
+  status = mailstream_ssl_connect_with_options(server, port ? port : 995,
+      session->pop3_timeout, options, &stream, result);
+  if (status) {
+    return MAILPOP3_ERROR_SSL;
+  }
+  return mailpop3_connect(session, stream);
+}

@@ -37,6 +37,7 @@
 
 #define MAILIMAP_SSL_H
 
+#include <libetpan/mailstream_tls.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -60,6 +61,12 @@ int mailimap_ssl_connect_with_callback(mailimap * f, const char * server, uint16
 LIBETPAN_EXPORT
 int mailimap_ssl_connect_voip_with_callback(mailimap * f, const char * server, uint16_t port, int voip_enabled,
     void (* callback)(struct mailstream_ssl_context * ssl_context, void * data), void * data);
+
+/* Strict TLS by default; result owns diagnostics even when TLS fails.
+ * Return value is a protocol status; inspect result for TLS status. */
+LIBETPAN_EXPORT
+int mailimap_ssl_connect_with_options(mailimap *, const char *,
+    uint16_t, const mailstream_tls_options *, mailstream_tls_result **);
 
 #ifdef __cplusplus
 }

@@ -37,6 +37,7 @@
 
 #define NEWSNNTP_SSL_H
 
+#include <libetpan/mailstream_tls.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -54,6 +55,12 @@ int newsnntp_ssl_connect(newsnntp * f, const char * server, uint16_t port);
 LIBETPAN_EXPORT
 int newsnntp_ssl_connect_with_callback(newsnntp * f, const char * server, uint16_t port,
     void (* callback)(struct mailstream_ssl_context * ssl_context, void * data), void * data);
+
+/* Strict TLS by default; result owns diagnostics even when TLS fails.
+ * Return value is a protocol status; inspect result for TLS status. */
+LIBETPAN_EXPORT
+int newsnntp_ssl_connect_with_options(newsnntp *, const char *,
+    uint16_t, const mailstream_tls_options *, mailstream_tls_result **);
 
 #ifdef __cplusplus
 }

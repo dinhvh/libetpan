@@ -82,3 +82,23 @@ int newsnntp_ssl_connect_with_callback(newsnntp * f, const char * server, uint16
 
   return newsnntp_connect(f, stream);
 }
+
+int newsnntp_ssl_connect_with_options(newsnntp * session, const char * server,
+    uint16_t port, const mailstream_tls_options * options,
+    mailstream_tls_result ** result)
+{
+  mailstream * stream = NULL;
+  int status;
+  if (result) {
+    *result = NULL;
+  }
+  if (!session || !result) {
+    return NEWSNNTP_ERROR_SSL;
+  }
+  status = mailstream_ssl_connect_with_options(server, port ? port : 563,
+      session->nntp_timeout, options, &stream, result);
+  if (status) {
+    return NEWSNNTP_ERROR_SSL;
+  }
+  return newsnntp_connect(session, stream);
+}

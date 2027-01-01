@@ -37,6 +37,7 @@
 
 #define MAILPOP3_SOCKET_H
 
+#include <libetpan/mailstream_tls.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -65,6 +66,13 @@ LIBETPAN_EXPORT
 int mailpop3_socket_starttls_with_server_name_callback(mailpop3 * f,
     const char * server_name,
     void (* callback)(struct mailstream_ssl_context * ssl_context, void * data), void * data);
+
+/* Negotiates STARTTLS, then verifies before returning. TLS failure closes
+ * and clears the session stream; protocol refusal leaves it unchanged.
+ * NULL options derives strict identity from the original socket connection. */
+LIBETPAN_EXPORT
+int mailpop3_socket_starttls_with_options(
+    mailpop3 *, const mailstream_tls_options *, mailstream_tls_result **);
 
 #ifdef __cplusplus
 }

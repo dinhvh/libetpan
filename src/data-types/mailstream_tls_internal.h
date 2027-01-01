@@ -125,6 +125,10 @@ MAILSTREAM_SSL_INTERNAL
 int mailstream_tls_exception_apply(
     const mailstream_tls_options *, mailstream_tls_result *);
 
+MAILSTREAM_SSL_INTERNAL
+const char * mailstream_cfstream_peer_name(
+    mailstream *, uint16_t *);
+
 /* Socket-owned reference identity for STARTTLS; borrowed until stream cleanup. */
 MAILSTREAM_SSL_INTERNAL
 const char * mailstream_socket_peer_name(

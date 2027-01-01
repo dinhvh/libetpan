@@ -791,6 +791,8 @@ int mailstream_tls_upgrade_with_options(mailstream ** stream, time_t timeout,
   mailstream_tls_options * o = NULL;
   mailstream_low *old, *low;
   int fd, status;
+  uint16_t port = 0;
+  const char * host;
   if (result) {
     *result = NULL;
   }
@@ -798,7 +800,8 @@ int mailstream_tls_upgrade_with_options(mailstream ** stream, time_t timeout,
     return MAILSTREAM_TLS_ERROR_ARGUMENT;
   }
   old = mailstream_get_low(*stream);
-  status = tls_options_resolve(input, NULL, 0, &o, result);
+  host = mailstream_socket_peer_name(*stream, &port);
+  status = tls_options_resolve(input, host, port, &o, result);
   if (timeout < 0) {
     status = MAILSTREAM_TLS_ERROR_ARGUMENT;
   }

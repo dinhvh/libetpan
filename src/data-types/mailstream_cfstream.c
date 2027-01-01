@@ -121,6 +121,8 @@ struct mailstream_cfstream_data {
   int ssl_level;
   int ssl_is_server;
   char * ssl_peer_name;
+  char * endpoint_name;
+  uint16_t endpoint_port;
   int ssl_certificate_verification_mask;
 };
 #endif
@@ -192,6 +194,7 @@ static void cfstream_data_free(struct mailstream_cfstream_data * cfstream_data)
   cfstream_data_close(cfstream_data);
   pthread_mutex_destroy(&cfstream_data->runloop_lock);
   free(cfstream_data->ssl_peer_name);
+  free(cfstream_data->endpoint_name);
   mailstream_tls_context_clear(&cfstream_data->tls);
   free(cfstream_data);
 }
@@ -556,8 +559,23 @@ mailstream_low * mailstream_low_cfstream_open_timeout(const char * hostname, int
 #endif
 
   cfstream_data = cfstream_data_new(readStream, writeStream);
-  s = mailstream_low_new(cfstream_data, mailstream_cfstream_driver);
-	mailstream_low_set_timeout(s, timeout);  
+  if (!cfstream_data) {
+    CFRelease(readStream);
+    CFRelease(writeStream);
+    return NULL;
+  }
+  cfstream_data->endpoint_name = strdup(hostname);
+  cfstream_data->endpoint_port = (uint16_t) port;
+  s = cfstream_data->endpoint_name
+          ? mailstream_low_new(cfstream_data, mailstream_cfstream_driver)
+          : NULL;
+  if (!s) {
+    cfstream_data_free(cfstream_data);
+    CFRelease(readStream);
+    CFRelease(writeStream);
+    return NULL;
+  }
+  mailstream_low_set_timeout(s, timeout);
 
   //fprintf(stderr, "open %s %i -> %p\n", hostname, port, s);
   
@@ -1183,6 +1201,7 @@ void mailstream_cfstream_set_ssl_peer_name(mailstream * s, const char * peer_nam
   
   if (cfstream_data->ssl_peer_name != peer_name) {
     free(cfstream_data->ssl_peer_name);
+    free(cfstream_data->endpoint_name);
     cfstream_data->ssl_peer_name = NULL;
     if (peer_name != NULL) {
       cfstream_data->ssl_peer_name = strdup(peer_name);
@@ -1585,5 +1604,24 @@ int mailstream_cfstream_set_tls_options(
   (void) s;
   (void) o;
   return mailstream_tls_result_status(r, MAILSTREAM_TLS_ERROR_UNSUPPORTED);
+#endif
+}
+
+const char * mailstream_cfstream_peer_name(mailstream * s, uint16_t * port)
+{
+#if HAVE_CFNETWORK
+  struct mailstream_cfstream_data * data;
+  if (!s || !s->low || s->low->driver != mailstream_cfstream_driver) {
+    return NULL;
+  }
+  data = s->low->data;
+  if (port) {
+    *port = data->endpoint_port;
+  }
+  return data->endpoint_name;
+#else
+  (void) s;
+  (void) port;
+  return NULL;
 #endif
 }

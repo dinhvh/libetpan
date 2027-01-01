@@ -168,3 +168,22 @@ static int mailimap_cfsocket_starttls(mailimap * f, const char * server_name)
   
   return MAILIMAP_NO_ERROR;
 }
+
+int mailimap_socket_starttls_with_options(mailimap * session,
+    const mailstream_tls_options * options, mailstream_tls_result ** result)
+{
+  int status;
+  if (result) {
+    *result = NULL;
+  }
+  if (!session || !session->imap_stream || !result) {
+    return MAILIMAP_ERROR_STREAM;
+  }
+  status = mailimap_starttls(session);
+  if (status != MAILIMAP_NO_ERROR) {
+    return status;
+  }
+  status = mailstream_tls_upgrade_with_options(
+      &session->imap_stream, session->imap_timeout, options, result);
+  return status ? MAILIMAP_ERROR_SSL : MAILIMAP_NO_ERROR;
+}
