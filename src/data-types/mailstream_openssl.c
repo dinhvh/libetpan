@@ -384,11 +384,19 @@ static struct mailstream_ssl_data * ssl_data_new_full(int fd, time_t timeout,
     goto free_ctx;
   }
   if (ssl_context->tls.options) {
-    if ((ssl_context->tls.options->client_cert ||
+    if ((ssl_context->client_x509 || ssl_context->client_pkey ||
+            ssl_context->tls.options->client_cert ||
             ssl_context->tls.options->client_key) &&
         (!ssl_context->client_x509 || !ssl_context->client_pkey ||
             X509_check_private_key(
                 ssl_context->client_x509, ssl_context->client_pkey) != 1)) {
+      mailstream_tls_context_fail(
+          &ssl_context->tls, MAILSTREAM_TLS_ERROR_CONFIGURATION);
+      goto free_ctx;
+    }
+    if (ssl_context->client_x509 &&
+        (SSL_CTX_use_certificate(tmp_ctx, ssl_context->client_x509) != 1 ||
+            SSL_CTX_use_PrivateKey(tmp_ctx, ssl_context->client_pkey) != 1)) {
       mailstream_tls_context_fail(
           &ssl_context->tls, MAILSTREAM_TLS_ERROR_CONFIGURATION);
       goto free_ctx;
@@ -406,7 +414,8 @@ static struct mailstream_ssl_data * ssl_data_new_full(int fd, time_t timeout,
   }
 
   SSL_CTX_set_app_data(tmp_ctx, ssl_context);
-  SSL_CTX_set_client_cert_cb(tmp_ctx, mailstream_openssl_client_cert_cb);
+  SSL_CTX_set_client_cert_cb(tmp_ctx,
+      ssl_context->tls.options ? NULL : mailstream_openssl_client_cert_cb);
   ssl_conn = (SSL *) SSL_new(tmp_ctx);
   if (ssl_conn == NULL)
     goto free_ctx;
@@ -426,6 +435,18 @@ static struct mailstream_ssl_data * ssl_data_new_full(int fd, time_t timeout,
   }
 #endif /* (OPENSSL_VERSION_NUMBER >= 0x10000000L) */
 
+  if (ssl_context->tls.options) {
+#ifdef WIN32
+    u_long nonblocking = 1;
+    if (ioctlsocket(fd, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+      goto free_ssl_conn;
+    }
+#else
+    if (mailstream_ssl_internal_prepare_fd(fd) < 0) {
+      goto free_ssl_conn;
+    }
+#endif
+  }
   if (SSL_set_fd(ssl_conn, fd) == 0)
     goto free_ssl_conn;
   
@@ -435,18 +456,28 @@ again:
   switch(SSL_get_error(ssl_conn, r)) {
   	case SSL_ERROR_WANT_READ:
           r = mailstream_ssl_internal_wait_fd(fd, 1, timeout);
-          if (r < 0)
+          if (r < 0) {
+            if (r == -2) {
+              mailstream_tls_context_fail(
+                  &ssl_context->tls, MAILSTREAM_TLS_ERROR_TIMEOUT);
+            }
             goto free_ssl_conn;
-	  else
-	    goto again;
-	break;
+          } else {
+            goto again;
+          }
+        break;
 	case SSL_ERROR_WANT_WRITE:
           r = mailstream_ssl_internal_wait_fd(fd, 0, timeout);
-          if (r < 0)
+          if (r < 0) {
+            if (r == -2) {
+              mailstream_tls_context_fail(
+                  &ssl_context->tls, MAILSTREAM_TLS_ERROR_TIMEOUT);
+            }
             goto free_ssl_conn;
-	  else
-	    goto again;
-	break;
+          } else {
+            goto again;
+          }
+        break;
   }
   if (r <= 0)
     goto free_ssl_conn;
@@ -1196,6 +1227,10 @@ static void mailstream_ssl_context_free(struct mailstream_ssl_context * ssl_ctx)
       free(ssl_ctx->server_name);
     }
 #endif /* (OPENSSL_VERSION_NUMBER >= 0x10000000L) */
+    if (ssl_ctx->tls.options) {
+      X509_free(ssl_ctx->client_x509);
+      EVP_PKEY_free(ssl_ctx->client_pkey);
+    }
     mailstream_tls_context_clear(&ssl_ctx->tls);
     free(ssl_ctx);
   }

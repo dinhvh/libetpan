@@ -112,8 +112,14 @@ int mailimap_ssl_connect_with_options(mailimap * session, const char * server,
   if (!session || !result) {
     return MAILIMAP_ERROR_SSL;
   }
-  status = mailstream_ssl_connect_with_options(server, port ? port : 993,
-      session->imap_timeout, options, &stream, result);
+  if (port == 0) {
+    port = mail_get_service_port(SERVICE_NAME_IMAPS, SERVICE_TYPE_TCP);
+    if (port == 0) {
+      port = DEFAULT_IMAPS_PORT;
+    }
+  }
+  status = mailstream_ssl_connect_with_options(
+      server, port, session->imap_timeout, options, &stream, result);
   if (status) {
     return MAILIMAP_ERROR_SSL;
   }

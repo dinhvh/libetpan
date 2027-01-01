@@ -7,7 +7,9 @@
 extern "C" {
 #endif
 /* CFNetwork results only. Independently owned presentation/re-evaluation object;
- * release with CFRelease(). Its mutation never changes a connection's verdict. */
+ * reconstructed from captured DER/policy, not the original live trust object
+ * or its stapled evidence. Release with CFRelease(). Mutating/re-evaluating this
+ * copy never changes a connection's verdict or authorizes a retry. */
 LIBETPAN_EXPORT
 int mailstream_tls_result_copy_sec_trust(
     const mailstream_tls_result *, SecTrustRef *);

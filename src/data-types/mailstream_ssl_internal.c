@@ -73,15 +73,23 @@ int mailstream_ssl_internal_wait_fd(int fd, int want_read, time_t timeout_value)
     r = select(fd + 1, &fds, NULL, NULL, &timeout);
   else
     r = select(fd + 1, NULL, &fds, NULL, &timeout);
-  if (r <= 0 || !FD_ISSET(fd, &fds))
+  if (r == 0) {
+    return -2; /* Timed out; distinct internally, still negative for legacy callers. */
+  }
+  if (r < 0 || !FD_ISSET(fd, &fds)) {
     return -1;
+  }
 #else
   pfd.fd = fd;
   pfd.events = want_read ? POLLIN : POLLOUT;
   pfd.revents = 0;
   r = poll(&pfd, 1, timeout.tv_sec * 1000 + timeout.tv_usec / 1000);
-  if (r <= 0 || (pfd.revents & pfd.events) != pfd.events)
+  if (r == 0) {
+    return -2;
+  }
+  if (r < 0 || (pfd.revents & pfd.events) != pfd.events) {
     return -1;
+  }
 #endif
   return 0;
 }

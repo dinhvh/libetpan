@@ -99,8 +99,14 @@ int mailsmtp_ssl_connect_with_options(mailsmtp * session, const char * server,
   if (!session || !result) {
     return MAILSMTP_ERROR_SSL;
   }
-  status = mailstream_ssl_connect_with_options(server, port ? port : 465,
-      session->smtp_timeout, options, &stream, result);
+  if (port == 0) {
+    port = mail_get_service_port(SERVICE_NAME_SMTPS, SERVICE_TYPE_TCP);
+    if (port == 0) {
+      port = DEFAULT_SMTPS_PORT;
+    }
+  }
+  status = mailstream_ssl_connect_with_options(
+      server, port, session->smtp_timeout, options, &stream, result);
   if (status) {
     return MAILSMTP_ERROR_SSL;
   }

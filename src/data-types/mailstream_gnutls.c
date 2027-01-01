@@ -276,7 +276,7 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
   void (* callback)(struct mailstream_ssl_context * ssl_context, void * cb_data), void * cb_data)
 {
   struct mailstream_ssl_data * ssl_data;
-  gnutls_session_t session;
+  gnutls_session_t session = NULL;
   struct mailstream_cancel * cancel;
   gnutls_certificate_credentials_t xcred;
   int r;
@@ -289,8 +289,10 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
     return NULL;
 
   r = gnutls_init(&session, GNUTLS_CLIENT);
-  if (session == NULL || r != 0)
+  if (session == NULL || r != 0) {
+    gnutls_certificate_free_credentials(xcred);
     return NULL;
+  }
 
   ssl_context = mailstream_ssl_context_new(session, fd);
   if (ssl_context == NULL) {
@@ -306,6 +308,16 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
 
   gnutls_session_set_ptr(session, ssl_context);
   gnutls_credentials_set(session, GNUTLS_CRD_CERTIFICATE, xcred);
+  if (ssl_context->tls.options && (ssl_context->tls.options->client_cert ||
+                                      ssl_context->tls.options->client_key)) {
+    if (!ssl_context->client_x509 || !ssl_context->client_pkey ||
+        gnutls_certificate_set_x509_key(xcred, &ssl_context->client_x509, 1,
+            ssl_context->client_pkey) < 0) {
+      mailstream_tls_context_fail(
+          &ssl_context->tls, MAILSTREAM_TLS_ERROR_CONFIGURATION);
+      goto free_ssl_conn;
+    }
+  }
 #if GNUTLS_VERSION_NUMBER <= 0x020c00
   gnutls_certificate_client_set_retrieve_function(xcred, mailstream_gnutls_client_cert_cb);
 #else
@@ -339,7 +351,15 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
   } while (r == GNUTLS_E_AGAIN || r == GNUTLS_E_INTERRUPTED);
 
   if (r < 0) {
-    gnutls_perror(r);
+    if (ssl_context->tls.result) {
+      ssl_context->tls.result->native_error = r;
+    }
+#if GNUTLS_VERSION_NUMBER >= 0x030100
+    if (r == GNUTLS_E_TIMEDOUT) {
+      mailstream_tls_context_fail(
+          &ssl_context->tls, MAILSTREAM_TLS_ERROR_TIMEOUT);
+    }
+#endif
     goto free_ssl_conn;
   }
 
@@ -366,8 +386,8 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
   
   ssl_data = malloc(sizeof(* ssl_data));
   if (ssl_data == NULL)
-    goto err;
-  
+    goto free_cancel;
+
   ssl_data->fd = fd;
   ssl_data->gated = ssl_context->tls.options != NULL;
   ssl_data->rejected = 0;
@@ -412,7 +432,6 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
   gnutls_certificate_free_credentials(xcred);
   mailstream_ssl_context_free(ssl_context);
   gnutls_deinit(session);
- err:
   return NULL;
 }
 

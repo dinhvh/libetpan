@@ -96,8 +96,14 @@ int mailpop3_ssl_connect_with_options(mailpop3 * session, const char * server,
   if (!session || !result) {
     return MAILPOP3_ERROR_SSL;
   }
-  status = mailstream_ssl_connect_with_options(server, port ? port : 995,
-      session->pop3_timeout, options, &stream, result);
+  if (port == 0) {
+    port = mail_get_service_port(SERVICE_NAME_POP3S, SERVICE_TYPE_TCP);
+    if (port == 0) {
+      port = DEFAULT_POP3S_PORT;
+    }
+  }
+  status = mailstream_ssl_connect_with_options(
+      server, port, session->pop3_timeout, options, &stream, result);
   if (status) {
     return MAILPOP3_ERROR_SSL;
   }

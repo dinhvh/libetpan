@@ -1,3 +1,6 @@
 # RNP flags selected by configure; empty when RNP support is disabled.
 RNP_CFLAGS = @RNP_CFLAGS@
 RNP_LDLIBS = @RNP_LIBS@
+
+# Match the TLS providers selected for the library, including single-provider builds.
+TLS_LDLIBS = @SSLLIBS@ @GNUTLSLIB@

@@ -49,6 +49,8 @@ LIBETPAN_EXPORT
 int mailsmtp_socket_connect(mailsmtp * session,
     const char * server, uint16_t port);
 
+/* Legacy TLS entry point: prefer the options-taking variant for strict
+ * defaults and owned failure diagnostics. Kept for source/ABI compatibility. */
 LIBETPAN_EXPORT
 int mailsmtp_socket_starttls(mailsmtp * session);
 

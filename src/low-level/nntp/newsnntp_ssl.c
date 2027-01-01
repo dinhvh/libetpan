@@ -95,8 +95,14 @@ int newsnntp_ssl_connect_with_options(newsnntp * session, const char * server,
   if (!session || !result) {
     return NEWSNNTP_ERROR_SSL;
   }
-  status = mailstream_ssl_connect_with_options(server, port ? port : 563,
-      session->nntp_timeout, options, &stream, result);
+  if (port == 0) {
+    port = mail_get_service_port(SERVICE_NAME_NNTPS, SERVICE_TYPE_TCP);
+    if (port == 0) {
+      port = DEFAULT_NNTPS_PORT;
+    }
+  }
+  status = mailstream_ssl_connect_with_options(
+      server, port, session->nntp_timeout, options, &stream, result);
   if (status) {
     return NEWSNNTP_ERROR_SSL;
   }

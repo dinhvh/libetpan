@@ -106,4 +106,5 @@ EXTRA_DIST += unittest/plaintext-rendering/data/input/icu-optional-iso-8859-16.e
 EXTRA_DIST += unittest/mailstream-ssl/test_windows_write_wait.py \
 	unittest/mailstream-ssl/windows_write_wait_mocks.c
 
-EXTRA_DIST += unittest/mailstream-ssl/policy_test.c
+EXTRA_DIST += unittest/mailstream-ssl/policy_test.c \
+	unittest/mailstream-ssl/test_cfstream_identity.py

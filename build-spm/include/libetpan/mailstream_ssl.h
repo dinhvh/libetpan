@@ -79,6 +79,11 @@ mailstream_low * mailstream_low_tls_open(int fd);
 LIBETPAN_EXPORT
 mailstream_low * mailstream_low_tls_open_timeout(int fd, time_t timeout);
 
+/* Deprecated for new verification-sensitive code: prefer the options-taking
+ * API in mailstream_tls.h. These legacy entry points remain ABI-compatible and
+ * retain historical defaults unless the startup secure-default mode is enabled.
+ * Callbacks configure native TLS before negotiation; they are not certificate
+ * approval callbacks. Use owned TLS results and scoped exceptions for UI. */
 LIBETPAN_EXPORT
 mailstream * mailstream_ssl_open(int fd);
 

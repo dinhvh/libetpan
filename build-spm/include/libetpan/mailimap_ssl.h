@@ -48,6 +48,8 @@ extern "C" {
 
 #include <libetpan/mailimap_types.h>
 
+/* Legacy TLS entry point: prefer the options-taking variant for strict
+ * defaults and owned failure diagnostics. Kept for source/ABI compatibility. */
 LIBETPAN_EXPORT
 int mailimap_ssl_connect(mailimap * f, const char * server, uint16_t port);
 

@@ -608,6 +608,7 @@ mailstream_low * mailstream_low_cfstream_open_timeout(const char * hostname, int
   r = low_open(s);
   if (r < 0) {
     mailstream_low_cfstream_close(s);
+    mailstream_low_free(s);
     return NULL;
   }
   
@@ -1055,7 +1056,11 @@ int mailstream_cfstream_set_ssl_enabled(mailstream * s, int ssl_enabled)
           &cfstream_data->tls, MAILSTREAM_SSL_BACKEND_CFNETWORK)) {
     return -1;
   }
-  if (!ssl_enabled && cfstream_data->tls.options) {
+  if (cfstream_data->tls.options &&
+      (!ssl_enabled ||
+          cfstream_data->ssl_level == MAILSTREAM_CFSTREAM_SSL_LEVEL_NONE)) {
+    mailstream_tls_context_fail(
+        &cfstream_data->tls, MAILSTREAM_TLS_ERROR_CONFIGURATION);
     return -1;
   }
   cfstream_data->ssl_enabled = ssl_enabled;
@@ -1065,6 +1070,11 @@ int mailstream_cfstream_set_ssl_enabled(mailstream * s, int ssl_enabled)
     
     peerName = NULL;
     settings = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!settings) {
+      mailstream_tls_context_fail(
+          &cfstream_data->tls, MAILSTREAM_TLS_ERROR_MEMORY);
+      return -1;
+    }
     switch (cfstream_data->ssl_level) {
       case MAILSTREAM_CFSTREAM_SSL_LEVEL_NONE:
         CFDictionarySetValue(settings, kCFStreamSSLLevel, kCFStreamSocketSecurityLevelNone);
@@ -1081,9 +1091,16 @@ int mailstream_cfstream_set_ssl_enabled(mailstream * s, int ssl_enabled)
         break;
     }
 
-    if (cfstream_data->tls.options ||
-        cfstream_data->ssl_certificate_verification_mask != 0) {
+    /* Keep native authentication active for strict connections, including
+     * any subsequent handshake hidden inside CFStream I/O. */
+    if (cfstream_data->tls.options
+            ? cfstream_data->tls.options->verification ==
+                  MAILSTREAM_TLS_VERIFY_APPLICATION_MANAGED
+            : cfstream_data->ssl_certificate_verification_mask != 0) {
       CFDictionarySetValue(settings, kCFStreamSSLValidatesCertificateChain, kCFBooleanFalse);
+    } else if (cfstream_data->tls.options) {
+      CFDictionarySetValue(
+          settings, kCFStreamSSLValidatesCertificateChain, kCFBooleanTrue);
     }
 
     if (cfstream_data->ssl_peer_name != NULL) {
@@ -1127,6 +1144,10 @@ int mailstream_cfstream_set_ssl_enabled(mailstream * s, int ssl_enabled)
   while (1) {
     r = wait_runloop(s->low, STATE_WAIT_SSL);
     if (r != WAIT_RUNLOOP_EXIT_NO_ERROR) {
+      if (r == WAIT_RUNLOOP_EXIT_TIMEOUT) {
+        mailstream_tls_context_fail(
+            &cfstream_data->tls, MAILSTREAM_TLS_ERROR_TIMEOUT);
+      }
       return -1;
     }
     if (cfstream_data->writeSSLResult < 0)
@@ -1202,7 +1223,6 @@ void mailstream_cfstream_set_ssl_peer_name(mailstream * s, const char * peer_nam
   
   if (cfstream_data->ssl_peer_name != peer_name) {
     free(cfstream_data->ssl_peer_name);
-    free(cfstream_data->endpoint_name);
     cfstream_data->ssl_peer_name = NULL;
     if (peer_name != NULL) {
       cfstream_data->ssl_peer_name = strdup(peer_name);
@@ -1586,7 +1606,17 @@ int mailstream_cfstream_set_tls_options(
   if (!s || !o || s->low->driver != mailstream_cfstream_driver) {
     return MAILSTREAM_TLS_ERROR_ARGUMENT;
   }
-  if (o->client_cert || o->client_key) {
+  if (o->client_cert || o->client_key ||
+      (o->server_name_set && !o->server_name)) {
+    return mailstream_tls_result_status(r, MAILSTREAM_TLS_ERROR_UNSUPPORTED);
+  }
+  /* CFStream cannot install the portable anchor policy or decouple the
+   * native peer-name/SNI policy while keeping native reauthentication on. */
+  if (o->verification == MAILSTREAM_TLS_VERIFY_STRICT &&
+      (o->trust_source != MAILSTREAM_TLS_TRUST_DEFAULT || o->ca_file ||
+          o->ca_path ||
+          (o->server_name_set &&
+              (!o->server_name || strcmp(o->server_name, o->peer_name))))) {
     return mailstream_tls_result_status(r, MAILSTREAM_TLS_ERROR_UNSUPPORTED);
   }
   d = s->low->data;
@@ -1594,7 +1624,26 @@ int mailstream_cfstream_set_tls_options(
   d->tls.result = r;
   mailstream_cfstream_set_ssl_peer_name(
       s, o->server_name_set ? o->server_name : o->peer_name);
+  if ((o->server_name_set ? o->server_name : o->peer_name) &&
+      !d->ssl_peer_name) {
+    d->tls.options = NULL;
+    d->tls.result = NULL;
+    return mailstream_tls_result_status(r, MAILSTREAM_TLS_ERROR_MEMORY);
+  }
   status = mailstream_cfstream_set_ssl_enabled(s, 1);
+  if (status < 0 && r && !r->chain) {
+    carray * chain = mailstream_low_cfstream_get_certificate_chain(s->low);
+    if (chain) {
+      int original = r->status;
+      int evaluation =
+          mailstream_tls_check(chain, o, r, MAILSTREAM_SSL_BACKEND_CFNETWORK);
+      if (original == MAILSTREAM_TLS_ERROR_TIMEOUT || !evaluation) {
+        r->status = original == MAILSTREAM_TLS_ERROR_TIMEOUT
+                        ? original
+                        : MAILSTREAM_TLS_ERROR_HANDSHAKE;
+      }
+    }
+  }
   d->tls.options = NULL;
   d->tls.result = NULL;
   return status < 0 ? (r && r->status != MAILSTREAM_TLS_OK

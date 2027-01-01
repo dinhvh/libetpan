@@ -90,6 +90,9 @@ extern "C" {
   /* missing setting certificate */
   
   /* then, enable SSL */
+  /* Legacy TLS controls: deprecated for new verification-sensitive code.
+   * Prefer mailstream_tls.h options/results. Retained without compiler warnings;
+   * verification masks cannot bypass the global secure-default verification gate. */
   int mailstream_cfstream_set_ssl_enabled(mailstream * s, int ssl_enabled);
   int mailstream_cfstream_is_ssl_enabled(mailstream * s);
   

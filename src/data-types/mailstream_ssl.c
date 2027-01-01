@@ -665,6 +665,10 @@ static int tls_options_resolve(const mailstream_tls_options * input,
   if (!status) {
     status = mailstream_tls_exception_begin(o->exception);
   }
+  if (!status &&
+      !mailstream_ssl_backend_is_available(mailstream_ssl_get_backend())) {
+    status = MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+  }
   mailstream_tls_result_status(
       *result, status ? status : MAILSTREAM_TLS_ERROR_HANDSHAKE);
   return status;
@@ -808,7 +812,12 @@ int mailstream_tls_upgrade_with_options(mailstream ** stream, time_t timeout,
   if (status) {
     goto done;
   }
+  if ((*stream)->read_buffer_len || (*stream)->write_buffer_len) {
+    status = MAILSTREAM_TLS_ERROR_ARGUMENT;
+    goto done;
+  }
   if (old->driver == mailstream_cfstream_driver) {
+    mailstream_low_set_timeout(old, timeout);
     if (mailstream_ssl_get_backend() != MAILSTREAM_SSL_BACKEND_CFNETWORK) {
       status = MAILSTREAM_TLS_ERROR_UNSUPPORTED;
     } else {
@@ -821,7 +830,7 @@ int mailstream_tls_upgrade_with_options(mailstream ** stream, time_t timeout,
     goto done;
   }
   fd = mailstream_low_get_fd(old);
-  if (fd < 0 || (*stream)->read_buffer_len || (*stream)->write_buffer_len) {
+  if (fd < 0) {
     status = MAILSTREAM_TLS_ERROR_ARGUMENT;
     goto done;
   }

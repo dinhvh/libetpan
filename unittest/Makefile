@@ -29,9 +29,9 @@ LIBETPAN_SHARED_EXT = dylib
 endif
 LIBETPAN_TEST_LDLIBS ?= $(if $(wildcard $(TOP)/src/.libs/libetpan.a),$(TOP)/src/.libs/libetpan.a,$(TOP)/src/.libs/libetpan.$(LIBETPAN_SHARED_EXT) -Wl,-rpath,$(abspath $(TOP)/src/.libs))
 LDLIBS += $(LIBETPAN_TEST_LDLIBS) -lz -lcurl -lsasl2 -lpthread
-LDLIBS += $(shell pkg-config --libs icu-uc 2>/dev/null)
+LDLIBS += $(shell pkg-config --libs icu-uc 2>/dev/null) $(TLS_LDLIBS)
 ifeq ($(shell uname -s),Darwin)
-LDLIBS += -framework CoreFoundation -framework Foundation -liconv
+LDLIBS += -framework CoreFoundation -framework Foundation -framework CFNetwork -framework Security -liconv
 endif
 JSON_C_LDLIBS := $(shell pkg-config --libs json-c 2>/dev/null || printf '%s' "-ljson-c")
 OPENSSL_LDLIBS := $(shell pkg-config --libs openssl 2>/dev/null || printf '%s' "-lssl -lcrypto")
@@ -286,6 +286,7 @@ libetpan:
 	cd .. && make
 
 check: all
+	@CC="$(CC)" python3 mailstream-ssl/test_cfstream_identity.py
 	@./mailstream-ssl/policy_test
 	@$(MAKE) check-windows-write-wait
 	@cd imap && ./imap_test
@@ -476,5 +477,5 @@ clean:
 check-windows-write-wait:
 	CC="$(CC)" python3 mailstream-ssl/test_windows_write_wait.py
 
-mailstream-ssl/policy_test: mailstream-ssl/policy_test.c $(LIBETPAN_TEST_DEPENDENCY)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDLIBS) $(shell pkg-config --libs openssl gnutls 2>/dev/null) -o $@
+mailstream-ssl/policy_test: mailstream-ssl/policy_test.c $(TOP)/config.h $(wildcard $(TOP)/src/.libs/libetpan.a) $(LIBETPAN_TEST_DEPENDENCY)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDLIBS) -o $@

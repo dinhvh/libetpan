@@ -48,6 +48,8 @@ extern "C" {
 
 #include <libetpan/mailpop3_types.h>
 
+/* Legacy TLS entry point: prefer the options-taking variant for strict
+ * defaults and owned failure diagnostics. Kept for source/ABI compatibility. */
 LIBETPAN_EXPORT
 int mailpop3_ssl_connect(mailpop3 * f, const char * server, uint16_t port);
 
