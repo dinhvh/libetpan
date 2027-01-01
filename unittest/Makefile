@@ -72,7 +72,7 @@ JMAP_BLOB_TEST = jmap/jmap_blob_test
 JMAP_SESSION_TEST = jmap/jmap_session_test
 SMIME_TEST = smime/smime_low_level_test
 MAILPGP_TEST = mailpgp/mailpgp_low_level_test
-TEST_PROGRAMS = \
+TEST_PROGRAMS = mailstream-ssl/policy_test \
 	$(IMAP_TEST) \
 	$(IMF_TEST) \
 	$(MIME_TEST) \
@@ -286,6 +286,7 @@ libetpan:
 	cd .. && make
 
 check: all
+	@./mailstream-ssl/policy_test
 	@$(MAKE) check-windows-write-wait
 	@cd imap && ./imap_test
 	@cd imf && ./imf_test
@@ -474,3 +475,6 @@ clean:
 .PHONY: check-windows-write-wait
 check-windows-write-wait:
 	CC="$(CC)" python3 mailstream-ssl/test_windows_write_wait.py
+
+mailstream-ssl/policy_test: mailstream-ssl/policy_test.c $(LIBETPAN_TEST_DEPENDENCY)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDLIBS) $(shell pkg-config --libs openssl gnutls 2>/dev/null) -o $@

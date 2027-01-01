@@ -1,0 +1,46 @@
+#include <assert.h>
+#include <string.h>
+#include "mailstream_tls_internal.h"
+#include "mailstream.h"
+int main(void)
+{
+  mailstream_tls_options *o = mailstream_tls_options_new(), *copy;
+  mailstream_tls_result * r = mailstream_tls_result_new();
+  carray * chain = NULL;
+  const unsigned char bytes[] = {1, 0, 2, 3};
+  assert(o && r);
+  assert(o->verification == MAILSTREAM_TLS_VERIFY_STRICT);
+  assert(mailstream_tls_options_set_peer_name(o, "") ==
+         MAILSTREAM_TLS_ERROR_ARGUMENT);
+  assert(mailstream_tls_options_set_peer_name(o, "MAIL.Example") == 0);
+  assert(strcmp(o->peer_name, "mail.example") == 0);
+  assert(mailstream_tls_options_set_endpoint(o, "mail.example", 0) ==
+         MAILSTREAM_TLS_ERROR_ARGUMENT);
+  assert(mailstream_tls_options_set_endpoint(o, "mail.example", 993) == 0);
+  assert(mailstream_tls_options_set_trust_source(o, 99) ==
+         MAILSTREAM_TLS_ERROR_ARGUMENT);
+  assert(mailstream_tls_options_add_trust_anchor_der(o, bytes, sizeof(bytes)) ==
+         0);
+  copy = mailstream_tls_options_copy(o);
+  assert(copy);
+  assert(mailstream_tls_options_set_peer_name(o, "changed.example") == 0);
+  mailstream_tls_options_free(o);
+  assert(strcmp(copy->peer_name, "mail.example") == 0);
+  assert(((MMAPString *) carray_get(copy->anchors, 0))->len == sizeof(bytes));
+  assert(memcmp(((MMAPString *) carray_get(copy->anchors, 0))->str, bytes,
+             sizeof(bytes)) == 0);
+  assert(mailstream_tls_check(NULL, copy, r, 99) ==
+         MAILSTREAM_TLS_ERROR_UNSUPPORTED);
+  assert(
+      mailstream_tls_result_get_verdict(r) == MAILSTREAM_TLS_EVALUATION_FAILED);
+  assert(mailstream_tls_result_copy_certificate_chain(r, &chain) == 0);
+  assert(chain && carray_count(chain) == 0);
+  mailstream_certificate_chain_free(chain);
+  assert(mailstream_tls_options_set_peer_name(copy, "later.example") == 0);
+  assert(strcmp(mailstream_tls_result_get_peer_name(r), "mail.example") == 0);
+  mailstream_tls_options_free(copy);
+  mailstream_tls_result_free(r);
+  mailstream_tls_options_free(NULL);
+  mailstream_tls_result_free(NULL);
+  return 0;
+}

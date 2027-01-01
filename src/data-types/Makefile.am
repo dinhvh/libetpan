@@ -59,7 +59,7 @@ noinst_LTLIBRARIES = libdata-types.la
 libdata_types_la_SOURCES = connect.h connect.c base64.h hmac-md5.h	\
 	md5global.h md5namespace.h md5.h md5.c mmapstring.c mailstream_helper.c	\
 	mailstream_low.c mailstream.c mailstream_socket.c		\
-	mailstream_ssl.c mailstream_ssl_internal.c mailstream_openssl.c mailstream_gnutls.c \
+	mailstream_tls.c mailstream_ssl.c mailstream_ssl_internal.c mailstream_openssl.c mailstream_gnutls.c \
 	carray.c clist.c chash.c		        \
 	charconv.c maillock.c base64.c mail_cache_db_types.h		\
 	mail_cache_db.h mail_cache_db.c mail_cache_lmdb.c mailsem.c mailsasl.h		\
@@ -87,7 +87,8 @@ noinst_HEADERS = \
 	mailstream_compress.h \
 	mailstream_gnutls.h \
 	mailstream_openssl.h \
-	mailstream_ssl_internal.h
+	mailstream_ssl_internal.h \
+	mailstream_tls_internal.h
 
 EXTRA_DIST = charconv-icu/data.h charconv-icu/aliases.h \
 	charconv-icu/apple-legacy.h \

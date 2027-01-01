@@ -249,6 +249,7 @@ build_headers.bat
     <ClCompile Include="..\..\src\data-types\mailstream_low.c" />
     <ClCompile Include="..\..\src\data-types\mailstream_socket.c" />
     <ClCompile Include="..\..\src\data-types\mailstream_ssl.c" />
+    <ClCompile Include="..\..\src\data-types\mailstream_tls.c" />
     <ClCompile Include="..\..\src\data-types\mailstream_ssl_internal.c" />
     <ClCompile Include="..\..\src\data-types\mailstream_openssl.c" />
     <ClCompile Include="..\..\src\data-types\mailstream_gnutls.c" />
