@@ -568,15 +568,6 @@ int mailstream_tls_context_check(struct mailstream_tls_context * c,
 
 /* Backend and exception placeholders: never accept an unsupported strict request. */
 #ifndef MAILSTREAM_TLS_BACKENDS_IMPLEMENTED
-int mailstream_tls_verify_openssl(const carray * c,
-    const mailstream_tls_options * o, mailstream_tls_result * r)
-{
-  (void) c;
-  (void) o;
-  (void) r;
-  return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
-}
-
 int mailstream_tls_verify_gnutls(const carray * c,
     const mailstream_tls_options * o, mailstream_tls_result * r)
 {

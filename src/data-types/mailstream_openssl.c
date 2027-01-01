@@ -384,6 +384,15 @@ static struct mailstream_ssl_data * ssl_data_new_full(int fd, time_t timeout,
     goto free_ctx;
   }
   if (ssl_context->tls.options) {
+    if ((ssl_context->tls.options->client_cert ||
+            ssl_context->tls.options->client_key) &&
+        (!ssl_context->client_x509 || !ssl_context->client_pkey ||
+            X509_check_private_key(
+                ssl_context->client_x509, ssl_context->client_pkey) != 1)) {
+      mailstream_tls_context_fail(
+          &ssl_context->tls, MAILSTREAM_TLS_ERROR_CONFIGURATION);
+      goto free_ctx;
+    }
     /* One authoritative post-handshake verifier; no application I/O yet. */
     SSL_CTX_set_verify(tmp_ctx, SSL_VERIFY_NONE, NULL);
 #ifdef SSL_OP_NO_RENEGOTIATION
@@ -401,7 +410,7 @@ static struct mailstream_ssl_data * ssl_data_new_full(int fd, time_t timeout,
   ssl_conn = (SSL *) SSL_new(tmp_ctx);
   if (ssl_conn == NULL)
     goto free_ctx;
-  
+
 #if SSL_MODE_RELEASE_BUFFERS
   mode = SSL_get_mode(ssl_conn);
   SSL_set_mode(ssl_conn, mode | SSL_MODE_RELEASE_BUFFERS);
@@ -480,6 +489,7 @@ again:
   if (ssl_data->write_event == NULL)
     goto close_read_event;
 #endif
+  SSL_CTX_set_app_data(tmp_ctx, NULL);
   mailstream_ssl_context_free(ssl_context);
 
   return ssl_data;
@@ -571,7 +581,9 @@ static mailstream_low * mailstream_low_ssl_open_full(int fd, int starttls, time_
   return s;
 
  free_ssl_data:
-  ssl_data_free(ssl_data);
+   SSL_free(ssl_data->ssl_conn);
+   SSL_CTX_free(ssl_data->ssl_ctx);
+   ssl_data_free(ssl_data);
  err:
   return NULL;
 }
@@ -1287,3 +1299,156 @@ mailstream_low_driver * mailstream_openssl_low_driver(void)
 }
 
 #endif /* HAVE_OPENSSL */
+
+#include "mailstream_tls_internal.h"
+#if defined(HAVE_OPENSSL) && OPENSSL_VERSION_NUMBER >= 0x10101000L
+#include <openssl/x509v3.h>
+static unsigned int tls_openssl_failure(int error)
+{
+  switch (error) {
+  case X509_V_OK:
+    return 0;
+  case X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT:
+  case X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN:
+  case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
+  case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE:
+  case X509_V_ERR_CERT_UNTRUSTED:
+    return MAILSTREAM_TLS_FAILURE_UNTRUSTED;
+  case X509_V_ERR_CERT_HAS_EXPIRED:
+    return MAILSTREAM_TLS_FAILURE_EXPIRED;
+  case X509_V_ERR_CERT_NOT_YET_VALID:
+    return MAILSTREAM_TLS_FAILURE_NOT_YET_VALID;
+  case X509_V_ERR_HOSTNAME_MISMATCH:
+  case X509_V_ERR_IP_ADDRESS_MISMATCH:
+    return MAILSTREAM_TLS_FAILURE_IDENTITY;
+  default:
+    return MAILSTREAM_TLS_FAILURE_OTHER;
+  }
+}
+
+static int tls_openssl_collect(int ok, X509_STORE_CTX * ctx)
+{
+  mailstream_tls_result * r = X509_STORE_CTX_get_app_data(ctx);
+  unsigned int failure;
+  if (ok) {
+    return 1;
+  }
+  failure = tls_openssl_failure(X509_STORE_CTX_get_error(ctx));
+  r->failures |= failure;
+  if (!r->native_error) {
+    r->native_error = X509_STORE_CTX_get_error(ctx);
+  }
+  /* Continue gathering overridable policy failures, but never release this
+   * connection based on the callback return value: the common gate rejects
+   * any recorded failure unless a matching explicit exception is supplied. */
+  return failure != MAILSTREAM_TLS_FAILURE_OTHER;
+}
+#endif
+int mailstream_tls_verify_openssl(const carray * chain,
+    const mailstream_tls_options * o, mailstream_tls_result * r)
+{
+#if defined(HAVE_OPENSSL) && OPENSSL_VERSION_NUMBER >= 0x10101000L
+  X509_STORE * store = NULL;
+  X509_STORE_CTX * ctx = NULL;
+  STACK_OF(X509) * certs = NULL;
+  X509_VERIFY_PARAM * param;
+  ASN1_OCTET_STRING * ip = NULL;
+  int status = MAILSTREAM_TLS_ERROR_MEMORY, verified;
+  unsigned int i;
+  if (!chain || !carray_count((carray *) chain)) {
+    return MAILSTREAM_TLS_ERROR_EVALUATION;
+  }
+  store = X509_STORE_new();
+  ctx = X509_STORE_CTX_new();
+  certs = sk_X509_new_null();
+  if (!store || !ctx || !certs) {
+    goto done;
+  }
+  status = MAILSTREAM_TLS_ERROR_CONFIGURATION;
+  if (o->trust_source != MAILSTREAM_TLS_TRUST_CUSTOM_ONLY &&
+      X509_STORE_set_default_paths(store) != 1) {
+    goto done;
+  }
+  if (o->ca_file || o->ca_path) {
+    if (X509_STORE_load_locations(store, o->ca_file, o->ca_path) != 1) {
+      goto done;
+    }
+  }
+  if (o->trust_source == MAILSTREAM_TLS_TRUST_CUSTOM_ONLY &&
+      !carray_count(o->anchors) && !o->ca_file && !o->ca_path) {
+    goto done;
+  }
+  if (o->trust_source != MAILSTREAM_TLS_TRUST_DEFAULT) {
+    for (i = 0; i < carray_count(o->anchors); i++) {
+      MMAPString * s = carray_get(o->anchors, i);
+      const unsigned char * p = (const unsigned char *) s->str;
+      X509 * cert = d2i_X509(NULL, &p, s->len);
+      if (!cert) {
+        goto done;
+      }
+      if (p != (const unsigned char *) s->str + s->len ||
+          X509_STORE_add_cert(store, cert) != 1) {
+        X509_free(cert);
+        goto done;
+      }
+      X509_free(cert);
+    }
+  }
+  status = MAILSTREAM_TLS_ERROR_EVALUATION;
+  for (i = 0; i < carray_count((carray *) chain); i++) {
+    MMAPString * s = carray_get((carray *) chain, i);
+    const unsigned char * p = (const unsigned char *) s->str;
+    X509 * cert = d2i_X509(NULL, &p, s->len);
+    if (!cert) {
+      goto done;
+    }
+    if (p != (const unsigned char *) s->str + s->len ||
+        !sk_X509_push(certs, cert)) {
+      X509_free(cert);
+      goto done;
+    }
+  }
+  if (X509_STORE_CTX_init(ctx, store, sk_X509_value(certs, 0), certs) != 1) {
+    goto done;
+  }
+  if (X509_STORE_CTX_set_default(ctx, "ssl_server") != 1) {
+    goto done;
+  }
+  param = X509_STORE_CTX_get0_param(ctx);
+  X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+  ip = a2i_IPADDRESS(o->peer_name);
+  if (ip) {
+    if (X509_VERIFY_PARAM_set1_ip(
+            param, ASN1_STRING_get0_data(ip), ASN1_STRING_length(ip)) != 1) {
+      goto done;
+    }
+  } else if (X509_VERIFY_PARAM_set1_host(param, o->peer_name, 0) != 1) {
+    goto done;
+  }
+  X509_STORE_CTX_set_app_data(ctx, r);
+  X509_STORE_CTX_set_verify_cb(ctx, tls_openssl_collect);
+  verified = X509_verify_cert(ctx);
+  r->complete = verified == 1;
+  if (verified < 0) {
+    status = MAILSTREAM_TLS_ERROR_EVALUATION;
+  } else if (verified != 1 || r->failures) {
+    if (!r->failures) {
+      r->failures = MAILSTREAM_TLS_FAILURE_OTHER;
+    }
+    status = MAILSTREAM_TLS_ERROR_CERTIFICATE;
+  } else {
+    status = 0;
+  }
+done:
+  ASN1_OCTET_STRING_free(ip);
+  X509_STORE_CTX_free(ctx);
+  X509_STORE_free(store);
+  sk_X509_pop_free(certs, X509_free);
+  return status;
+#else
+  (void) chain;
+  (void) o;
+  (void) r;
+  return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+#endif
+}
