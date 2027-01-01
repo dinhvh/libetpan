@@ -87,10 +87,12 @@
 #	endif
 
 #include "mmapstring.h"
+#include "mailstream_tls_internal.h"
 #include "mailstream_cancel.h"
 
 struct mailstream_ssl_context
 {
+  struct mailstream_tls_context tls;
   int fd;
   gnutls_session_t session;
   gnutls_x509_crt_t client_x509;
@@ -224,6 +226,12 @@ static mailstream_low_driver * mailstream_gnutls_ssl_driver =
 
 /* file descriptor must be given in (default) blocking-mode */
 
+void mailstream_gnutls_set_tls_options(struct mailstream_ssl_context * c,
+    const mailstream_tls_options * o, mailstream_tls_result * r)
+{
+  c->tls.options = o;
+  c->tls.result = r;
+}
 
 static struct mailstream_ssl_context * mailstream_ssl_context_new(gnutls_session_t session, int fd);
 static void mailstream_ssl_context_free(struct mailstream_ssl_context * ssl_ctx);
@@ -282,12 +290,19 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
   r = gnutls_init(&session, GNUTLS_CLIENT);
   if (session == NULL || r != 0)
     return NULL;
-  
+
+  ssl_context = mailstream_ssl_context_new(session, fd);
+  if (ssl_context == NULL) {
+    goto free_ssl_conn;
+  }
   if (callback != NULL) {
-    ssl_context = mailstream_ssl_context_new(session, fd);
     callback(ssl_context, cb_data);
   }
-  
+  if (mailstream_tls_context_prepare(
+          &ssl_context->tls, MAILSTREAM_SSL_BACKEND_GNUTLS)) {
+    goto free_ssl_conn;
+  }
+
   gnutls_session_set_ptr(session, ssl_context);
   gnutls_credentials_set(session, GNUTLS_CRD_CERTIFICATE, xcred);
 #if GNUTLS_VERSION_NUMBER <= 0x020c00
@@ -326,7 +341,20 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
     gnutls_perror(r);
     goto free_ssl_conn;
   }
-  
+
+  if (ssl_context->tls.options) {
+    struct mailstream_ssl_data probe_data;
+    mailstream_low probe;
+    memset(&probe_data, 0, sizeof(probe_data));
+    memset(&probe, 0, sizeof(probe));
+    probe_data.session = session;
+    probe.data = &probe_data;
+    if (mailstream_tls_context_check(&ssl_context->tls,
+            mailstream_gnutls_low_ssl_get_certificate_chain(&probe),
+            MAILSTREAM_SSL_BACKEND_GNUTLS)) {
+      goto free_ssl_conn;
+    }
+  }
   cancel = mailstream_cancel_new();
   if (cancel == NULL)
     goto free_ssl_conn;
@@ -366,6 +394,17 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
  free_cancel:
   mailstream_cancel_free(cancel);
  free_ssl_conn:
+   if (ssl_context && ssl_context->tls.result &&
+       !ssl_context->tls.result->chain) {
+     struct mailstream_ssl_data pd;
+     mailstream_low pl;
+     memset(&pd, 0, sizeof(pd));
+     memset(&pl, 0, sizeof(pl));
+     pd.session = session;
+     pl.data = &pd;
+     ssl_context->tls.result->chain =
+         mailstream_gnutls_low_ssl_get_certificate_chain(&pl);
+   }
   gnutls_certificate_free_credentials(xcred);
   mailstream_ssl_context_free(ssl_context);
   gnutls_deinit(session);
@@ -935,6 +974,7 @@ int mailstream_gnutls_ssl_set_client_certificate_data(struct mailstream_ssl_cont
   return 0;
   return -1;
 }
+
 int mailstream_gnutls_ssl_set_client_private_key_data(struct mailstream_ssl_context * ssl_context,
     unsigned char *pkey_der, size_t len)
 {
@@ -967,6 +1007,10 @@ int mailstream_gnutls_ssl_set_server_name(struct mailstream_ssl_context * ssl_co
     const char * hostname)
 {
   int r = -1;
+  if (mailstream_tls_string(&ssl_context->tls.name, hostname)) {
+    ssl_context->tls.error = MAILSTREAM_TLS_ERROR_MEMORY;
+    return -1;
+  }
 
   if (hostname != NULL) {
     r = gnutls_server_name_set(ssl_context->session, GNUTLS_NAME_DNS, hostname, strlen(hostname));
@@ -996,7 +1040,8 @@ static struct mailstream_ssl_context * mailstream_ssl_context_new(gnutls_session
   ssl_ctx->client_x509 = NULL;
   ssl_ctx->client_pkey = NULL;
   ssl_ctx->fd = fd;
-  
+  mailstream_tls_context_init(&ssl_ctx->tls);
+
   return ssl_ctx;
 }
 
@@ -1007,6 +1052,7 @@ static void mailstream_ssl_context_free(struct mailstream_ssl_context * ssl_ctx)
       gnutls_x509_crt_deinit(ssl_ctx->client_x509);
     if (ssl_ctx->client_pkey)
       gnutls_x509_privkey_deinit(ssl_ctx->client_pkey);
+    mailstream_tls_context_clear(&ssl_ctx->tls);
     free(ssl_ctx);
   }
 }

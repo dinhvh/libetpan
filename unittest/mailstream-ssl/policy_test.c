@@ -40,6 +40,19 @@ int main(void)
   assert(strcmp(mailstream_tls_result_get_peer_name(r), "mail.example") == 0);
   mailstream_tls_options_free(copy);
   mailstream_tls_result_free(r);
+  {
+    mailstream * stream = (mailstream *) 1;
+    mailstream_tls_result * result = (mailstream_tls_result *) 1;
+    assert(mailstream_ssl_connect_with_options(NULL, 993, 1, NULL, &stream,
+               &result) == MAILSTREAM_TLS_ERROR_ARGUMENT);
+    assert(!stream && !result);
+    assert(mailstream_ssl_open_with_options(0, 1, NULL, &stream, &result) ==
+           MAILSTREAM_TLS_ERROR_ARGUMENT);
+    assert(!stream && result &&
+           mailstream_tls_result_get_verdict(result) ==
+               MAILSTREAM_TLS_NOT_EVALUATED);
+    mailstream_tls_result_free(result);
+  }
   mailstream_tls_options_free(NULL);
   mailstream_tls_result_free(NULL);
   return 0;

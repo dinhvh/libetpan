@@ -532,6 +532,9 @@ int mailstream_tls_context_prepare(
     c->result->backend = b;
     c->result->backend_set = 1;
   }
+  if (c->result && c->result->status != MAILSTREAM_TLS_ERROR_HANDSHAKE) {
+    return c->result->status;
+  }
   if (c->error) {
     mailstream_tls_result_status(c->result, c->error);
     return c->error;

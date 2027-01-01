@@ -92,10 +92,12 @@
 #	endif
 
 #include "mmapstring.h"
+#include "mailstream_tls_internal.h"
 #include "mailstream_cancel.h"
 
 struct mailstream_ssl_context
 {
+  struct mailstream_tls_context tls;
   int fd;
   SSL_CTX * openssl_ssl_ctx;
   X509* client_x509;
@@ -320,6 +322,12 @@ static mailstream_low_driver * mailstream_openssl_ssl_driver =
 
 /* file descriptor must be given in (default) blocking-mode */
 
+void mailstream_openssl_set_tls_options(struct mailstream_ssl_context * c,
+    const mailstream_tls_options * o, mailstream_tls_result * r)
+{
+  c->tls.options = o;
+  c->tls.result = r;
+}
 
 static struct mailstream_ssl_context * mailstream_ssl_context_new(SSL_CTX * open_ssl_ctx, int fd);
 static void mailstream_ssl_context_free(struct mailstream_ssl_context * ssl_ctx);
@@ -363,12 +371,31 @@ static struct mailstream_ssl_data * ssl_data_new_full(int fd, time_t timeout,
   tmp_ctx = SSL_CTX_new(method);
   if (tmp_ctx == NULL)
     goto err;
-  
+
+  ssl_context = mailstream_ssl_context_new(tmp_ctx, fd);
+  if (ssl_context == NULL) {
+    goto free_ctx;
+  }
   if (callback != NULL) {
-    ssl_context = mailstream_ssl_context_new(tmp_ctx, fd);
     callback(ssl_context, cb_data);
   }
-  
+  if (mailstream_tls_context_prepare(
+          &ssl_context->tls, MAILSTREAM_SSL_BACKEND_OPENSSL)) {
+    goto free_ctx;
+  }
+  if (ssl_context->tls.options) {
+    /* One authoritative post-handshake verifier; no application I/O yet. */
+    SSL_CTX_set_verify(tmp_ctx, SSL_VERIFY_NONE, NULL);
+#ifdef SSL_OP_NO_RENEGOTIATION
+    SSL_CTX_set_options(tmp_ctx, SSL_OP_NO_RENEGOTIATION);
+#else
+    mailstream_tls_context_fail(
+        &ssl_context->tls, MAILSTREAM_TLS_ERROR_UNSUPPORTED);
+    goto free_ctx;
+#endif
+    SSL_CTX_set_session_cache_mode(tmp_ctx, SSL_SESS_CACHE_OFF);
+  }
+
   SSL_CTX_set_app_data(tmp_ctx, ssl_context);
   SSL_CTX_set_client_cert_cb(tmp_ctx, mailstream_openssl_client_cert_cb);
   ssl_conn = (SSL *) SSL_new(tmp_ctx);
@@ -414,7 +441,20 @@ again:
   }
   if (r <= 0)
     goto free_ssl_conn;
-  
+
+  if (ssl_context->tls.options) {
+    struct mailstream_ssl_data probe_data;
+    mailstream_low probe;
+    memset(&probe_data, 0, sizeof(probe_data));
+    memset(&probe, 0, sizeof(probe));
+    probe_data.ssl_conn = ssl_conn;
+    probe.data = &probe_data;
+    if (mailstream_tls_context_check(&ssl_context->tls,
+            mailstream_openssl_low_ssl_get_certificate_chain(&probe),
+            MAILSTREAM_SSL_BACKEND_OPENSSL)) {
+      goto free_ssl_conn;
+    }
+  }
   cancel = mailstream_cancel_new();
   if (cancel == NULL)
     goto free_ssl_conn;
@@ -453,6 +493,17 @@ again:
  free_cancel:
   mailstream_cancel_free(cancel);
  free_ssl_conn:
+   if (ssl_context && ssl_context->tls.result &&
+       !ssl_context->tls.result->chain) {
+     struct mailstream_ssl_data pd;
+     mailstream_low pl;
+     memset(&pd, 0, sizeof(pd));
+     memset(&pl, 0, sizeof(pl));
+     pd.ssl_conn = ssl_conn;
+     pl.data = &pd;
+     ssl_context->tls.result->chain =
+         mailstream_openssl_low_ssl_get_certificate_chain(&pl);
+   }
   SSL_free(ssl_conn);
  free_ctx:
   SSL_CTX_free(tmp_ctx);
@@ -1035,6 +1086,7 @@ int mailstream_openssl_ssl_set_client_certificate_data(struct mailstream_ssl_con
   return 0;
   return -1;
 }
+
 int mailstream_openssl_ssl_set_client_private_key_data(struct mailstream_ssl_context * ssl_context,
     unsigned char *pkey_der, size_t len)
 {
@@ -1050,6 +1102,10 @@ int mailstream_openssl_ssl_set_server_certicate(struct mailstream_ssl_context * 
     char * CAfile, char * CApath)
 {
   SSL_CTX * ctx = (SSL_CTX *)ssl_context->openssl_ssl_ctx;
+  if (mailstream_tls_string(&ssl_context->tls.ca_file, CAfile) ||
+      mailstream_tls_string(&ssl_context->tls.ca_path, CApath)) {
+    ssl_context->tls.error = MAILSTREAM_TLS_ERROR_MEMORY;
+  }
   SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, 0);
   if (!SSL_CTX_load_verify_locations(ctx, CAfile, CApath))
     return -1;
@@ -1062,6 +1118,10 @@ int mailstream_openssl_ssl_set_server_name(struct mailstream_ssl_context * ssl_c
     const char * hostname)
 {
   int r = -1;
+  if (mailstream_tls_string(&ssl_context->tls.name, hostname)) {
+    ssl_context->tls.error = MAILSTREAM_TLS_ERROR_MEMORY;
+    return -1;
+  }
 
 #  if (OPENSSL_VERSION_NUMBER >= 0x10000000L)
   if (hostname != NULL) {
@@ -1073,7 +1133,10 @@ int mailstream_openssl_ssl_set_server_name(struct mailstream_ssl_context * ssl_c
      * ssl_data_new_full()) but we cannot rely on the client persisting it. We
      * must therefore take a temporary copy here, which we free once we've set
      * it in the openssl session. */
-    ssl_context->server_name = strdup(hostname);
+    if (mailstream_tls_string(&ssl_context->server_name, hostname)) {
+      ssl_context->tls.error = MAILSTREAM_TLS_ERROR_MEMORY;
+      return -1;
+    }
   }
   else {
     if (ssl_context->server_name != NULL) {
@@ -1108,7 +1171,8 @@ static struct mailstream_ssl_context * mailstream_ssl_context_new(SSL_CTX * open
   ssl_ctx->server_name = NULL;
 #endif /* (OPENSSL_VERSION_NUMBER >= 0x10000000L) */
   ssl_ctx->fd = fd;
-  
+  mailstream_tls_context_init(&ssl_ctx->tls);
+
   return ssl_ctx;
 }
 
@@ -1120,6 +1184,7 @@ static void mailstream_ssl_context_free(struct mailstream_ssl_context * ssl_ctx)
       free(ssl_ctx->server_name);
     }
 #endif /* (OPENSSL_VERSION_NUMBER >= 0x10000000L) */
+    mailstream_tls_context_clear(&ssl_ctx->tls);
     free(ssl_ctx);
   }
 }

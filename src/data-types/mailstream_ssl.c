@@ -14,6 +14,8 @@
 #include "mailstream_low.h"
 #include "mailstream_types.h"
 #include "connect.h"
+#include "mailstream_tls_internal.h"
+#include <string.h>
 
 #include <stdlib.h>
 
@@ -588,4 +590,237 @@ carray /* MMAPString * */ *
 mailstream_low_ssl_get_certificate_chain(mailstream_low * stream)
 {
   return mailstream_low_get_certificate_chain(stream);
+}
+
+/* Additive strict API: no usable stream escapes before the backend's gate. */
+struct tls_options_callback {
+  const mailstream_tls_options * options;
+  mailstream_tls_result * result;
+};
+
+void mailstream_ssl_set_tls_options(struct mailstream_ssl_context * c,
+    const mailstream_tls_options * o, mailstream_tls_result * r)
+{
+  switch (c->backend) {
+#ifdef HAVE_OPENSSL
+  case MAILSTREAM_SSL_BACKEND_OPENSSL:
+    mailstream_openssl_set_tls_options(c->provider_context, o, r);
+    break;
+#endif
+#ifdef HAVE_GNUTLS
+  case MAILSTREAM_SSL_BACKEND_GNUTLS:
+    mailstream_gnutls_set_tls_options(c->provider_context, o, r);
+    break;
+#endif
+  default:
+    mailstream_tls_result_status(r, MAILSTREAM_TLS_ERROR_UNSUPPORTED);
+  }
+}
+
+static void tls_configure(struct mailstream_ssl_context * c, void * data)
+{
+  struct tls_options_callback * cb = data;
+  const mailstream_tls_options * o = cb->options;
+  mailstream_ssl_set_tls_options(c, o, cb->result);
+  if (o->client_cert &&
+      mailstream_ssl_set_client_certificate_data(
+          c, (unsigned char *) o->client_cert->str, o->client_cert->len) < 0) {
+    mailstream_tls_result_status(
+        cb->result, MAILSTREAM_TLS_ERROR_CONFIGURATION);
+  }
+  if (o->client_key &&
+      mailstream_ssl_set_client_private_key_data(
+          c, (unsigned char *) o->client_key->str, o->client_key->len) < 0) {
+    mailstream_tls_result_status(
+        cb->result, MAILSTREAM_TLS_ERROR_CONFIGURATION);
+  }
+}
+
+static int tls_options_resolve(const mailstream_tls_options * input,
+    const char * host, uint16_t port, mailstream_tls_options ** out,
+    mailstream_tls_result ** result)
+{
+  mailstream_tls_options * o;
+  int status = 0;
+  *result = mailstream_tls_result_new();
+  *out = NULL;
+  if (!*result) {
+    return MAILSTREAM_TLS_ERROR_MEMORY;
+  }
+  o = mailstream_tls_options_copy(input);
+  if (!o) {
+    return mailstream_tls_result_status(*result, MAILSTREAM_TLS_ERROR_MEMORY);
+  }
+  *out = o;
+  if (!o->peer_name && host) {
+    status = mailstream_tls_options_set_peer_name(o, host);
+  }
+  if (!status && host) {
+    status = mailstream_tls_options_set_endpoint(o, host, port);
+  }
+  if (!status && o->verification == MAILSTREAM_TLS_VERIFY_STRICT &&
+      (!o->peer_name || !*o->peer_name)) {
+    status = MAILSTREAM_TLS_ERROR_ARGUMENT;
+  }
+  if (!status) {
+    status = mailstream_tls_exception_begin(o->exception);
+  }
+  mailstream_tls_result_status(
+      *result, status ? status : MAILSTREAM_TLS_ERROR_HANDSHAKE);
+  return status;
+}
+
+static mailstream_low * tls_open_low(int fd, time_t timeout, int upgrade,
+    const mailstream_tls_options * o, mailstream_tls_result * r)
+{
+  struct tls_options_callback cb;
+  const char * sni = o->server_name_set ? o->server_name : o->peer_name;
+  cb.options = o;
+  cb.result = r;
+  /* Only DNS names belong in SNI. IPv4 digits/dots and IPv6 literals do not. */
+  if (sni && (strchr(sni, ':') || strspn(sni, "0123456789.") == strlen(sni))) {
+    sni = NULL;
+  }
+  return mailstream_low_ssl_open_full(
+      fd, upgrade, timeout, sni, tls_configure, &cb);
+}
+
+static int tls_open_resolved(int fd, time_t timeout,
+    const mailstream_tls_options * o, mailstream ** out,
+    mailstream_tls_result * r)
+{
+  mailstream_low placeholder, *low;
+  mailstream * s;
+  memset(&placeholder, 0, sizeof(placeholder));
+  s = mailstream_new(&placeholder, 8192);
+  if (!s) {
+    return mailstream_tls_result_status(r, MAILSTREAM_TLS_ERROR_MEMORY);
+  }
+  low = tls_open_low(fd, timeout, 0, o, r);
+  if (!low) {
+    free(s->read_buffer);
+    free(s->write_buffer);
+    free(s);
+    if (r->status == MAILSTREAM_TLS_OK) {
+      r->status = MAILSTREAM_TLS_ERROR_MEMORY;
+    }
+    return r->status;
+  }
+  mailstream_set_low(s, low);
+  *out = s;
+  return mailstream_tls_result_status(r, 0);
+}
+
+int mailstream_ssl_open_with_options(int fd, time_t timeout,
+    const mailstream_tls_options * input, mailstream ** out,
+    mailstream_tls_result ** result)
+{
+  mailstream_tls_options * o = NULL;
+  int status;
+  if (out) {
+    *out = NULL;
+  }
+  if (result) {
+    *result = NULL;
+  }
+  if (!out || !result || fd < 0 || timeout < 0) {
+    return MAILSTREAM_TLS_ERROR_ARGUMENT;
+  }
+  status = tls_options_resolve(input, NULL, 0, &o, result);
+  if (!status &&
+      mailstream_ssl_get_backend() == MAILSTREAM_SSL_BACKEND_CFNETWORK) {
+    status = MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+  }
+  if (!status) {
+    status = tls_open_resolved(fd, timeout, o, out, *result);
+  }
+  mailstream_tls_options_free(o);
+  return mailstream_tls_result_status(*result, status);
+}
+
+int mailstream_ssl_connect_with_options(const char * server, uint16_t port,
+    time_t timeout, const mailstream_tls_options * input, mailstream ** out,
+    mailstream_tls_result ** result)
+{
+  mailstream_tls_options * o = NULL;
+  int status, fd;
+  if (out) {
+    *out = NULL;
+  }
+  if (result) {
+    *result = NULL;
+  }
+  if (!out || !result || !server || !*server || !port || timeout < 0) {
+    return MAILSTREAM_TLS_ERROR_ARGUMENT;
+  }
+  status = tls_options_resolve(input, server, port, &o, result);
+  if (status) {
+    goto done;
+  }
+  if (mailstream_ssl_get_backend() == MAILSTREAM_SSL_BACKEND_CFNETWORK) {
+    status = MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+    goto done;
+  }
+  fd = mail_tcp_connect_timeout(server, port, timeout);
+  if (fd < 0) {
+    status = MAILSTREAM_TLS_ERROR_CONNECTION;
+    goto done;
+  }
+  status = tls_open_resolved(fd, timeout, o, out, *result);
+  if (status) {
+    mailstream_ssl_internal_close_fd(fd);
+  }
+done:
+  mailstream_tls_options_free(o);
+  return mailstream_tls_result_status(*result, status);
+}
+
+int mailstream_tls_upgrade_with_options(mailstream ** stream, time_t timeout,
+    const mailstream_tls_options * input, mailstream_tls_result ** result)
+{
+  mailstream_tls_options * o = NULL;
+  mailstream_low *old, *low;
+  int fd, status;
+  if (result) {
+    *result = NULL;
+  }
+  if (!stream || !*stream || !result) {
+    return MAILSTREAM_TLS_ERROR_ARGUMENT;
+  }
+  old = mailstream_get_low(*stream);
+  status = tls_options_resolve(input, NULL, 0, &o, result);
+  if (timeout < 0) {
+    status = MAILSTREAM_TLS_ERROR_ARGUMENT;
+  }
+  if (status) {
+    goto done;
+  }
+  if (old->driver == mailstream_cfstream_driver ||
+      mailstream_ssl_get_backend() == MAILSTREAM_SSL_BACKEND_CFNETWORK) {
+    status = MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+    goto done;
+  }
+  fd = mailstream_low_get_fd(old);
+  if (fd < 0 || (*stream)->read_buffer_len || (*stream)->write_buffer_len) {
+    status = MAILSTREAM_TLS_ERROR_ARGUMENT;
+    goto done;
+  }
+  low = tls_open_low(fd, timeout, 1, o, *result);
+  if (!low) {
+    status = (*result)->status;
+    if (!status) {
+      status = MAILSTREAM_TLS_ERROR_MEMORY;
+    }
+    goto done;
+  }
+  mailstream_low_free(old);
+  mailstream_set_low(*stream, low);
+  status = 0;
+done:
+  mailstream_tls_options_free(o);
+  if (status) {
+    mailstream_close(*stream);
+    *stream = NULL;
+  }
+  return mailstream_tls_result_status(*result, status);
 }
