@@ -9,6 +9,7 @@
 #include "mailmime_rfc2231.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,12 +24,6 @@ struct rfc2231_name {
   int encoded;
   int valid;
 };
-
-static void rfc2231_free_string(void * value, void * data)
-{
-  (void) data;
-  free(value);
-}
 
 static void rfc2231_free_parameter(void * value, void * data)
 {
@@ -130,7 +125,12 @@ static int rfc2231_name_parse(const char * name, struct rfc2231_name * info)
 
   section = 0;
   while (isdigit((unsigned char) * p)) {
-    section = section * 10 + (* p - '0');
+    int digit;
+
+    digit = * p - '0';
+    if (section > (INT_MAX - digit) / 10)
+      return MAILIMF_NO_ERROR;
+    section = section * 10 + digit;
     p ++;
   }
 
@@ -231,69 +231,94 @@ static int rfc2231_convert_to_utf8(const char * charset, const char * str,
   return MAILIMF_NO_ERROR;
 }
 
-static struct mailmime_parameter * rfc2231_find_section(clist /* struct mailmime_parameter * */ * parameters,
-    const char * base, int section, int * encoded)
+/* Sort a temporary index, never the parameter list itself. Plain parameters
+ * participate in grouping so that a decoded extended value replaces them. */
+struct rfc2231_slot {
+  clistiter * iter;
+  struct mailmime_parameter * replacement;
+  int remove;
+};
+
+struct rfc2231_entry {
+  struct mailmime_parameter * param;
+  struct rfc2231_name name;
+  size_t original_index;
+};
+
+static const char * rfc2231_entry_base(const struct rfc2231_entry * entry)
 {
-  clistiter * cur;
-
-  for(cur = clist_begin(parameters) ; cur != NULL ; cur = clist_next(cur)) {
-    struct mailmime_parameter * param;
-    struct rfc2231_name info;
-    int r;
-
-    param = clist_content(cur);
-    r = rfc2231_name_parse(param->pa_name, &info);
-    if (r != MAILIMF_NO_ERROR)
-      continue;
-
-    if (info.valid && info.has_section && (info.section == section) &&
-        (strcasecmp(info.base, base) == 0)) {
-      * encoded = info.encoded;
-      rfc2231_name_clear(&info);
-      return param;
-    }
-
-    rfc2231_name_clear(&info);
-  }
-
-  return NULL;
+  if (entry->name.valid)
+    return entry->name.base;
+  return entry->param->pa_name;
 }
 
-static struct mailmime_parameter * rfc2231_find_single_extended(
-    clist /* struct mailmime_parameter * */ * parameters, const char * base)
+/* Plain names precede single extended names, then numbered sections. */
+static int rfc2231_entry_section(const struct rfc2231_entry * entry)
 {
-  clistiter * cur;
+  if (!entry->name.valid)
+    return -2;
+  if (!entry->name.has_section)
+    return -1;
+  return entry->name.section;
+}
 
-  for(cur = clist_begin(parameters) ; cur != NULL ; cur = clist_next(cur)) {
-    struct mailmime_parameter * param;
-    struct rfc2231_name info;
-    int r;
+static int rfc2231_entry_compare(const struct rfc2231_entry * a,
+    const struct rfc2231_entry * b)
+{
+  int r;
+  int a_section;
+  int b_section;
 
-    param = clist_content(cur);
-    r = rfc2231_name_parse(param->pa_name, &info);
-    if (r != MAILIMF_NO_ERROR)
-      continue;
+  r = strcasecmp(rfc2231_entry_base(a), rfc2231_entry_base(b));
+  if (r != 0)
+    return r;
+  a_section = rfc2231_entry_section(a);
+  b_section = rfc2231_entry_section(b);
+  if (a_section != b_section)
+    return a_section < b_section ? -1 : 1;
+  /* Duplicate sections and single extended values: first on the wire wins. */
+  if (a->original_index == b->original_index)
+    return 0;
+  return a->original_index < b->original_index ? -1 : 1;
+}
 
-    if (info.valid && !info.has_section &&
-        (strcasecmp(info.base, base) == 0)) {
-      rfc2231_name_clear(&info);
-      return param;
-    }
+/* Mergesort gives a worst-case O(n log n) bound on comparisons on all
+ * supported platforms, unlike the unspecified complexity of C qsort(). */
+static void rfc2231_sort(struct rfc2231_entry * entries,
+    struct rfc2231_entry * scratch, size_t count)
+{
+  size_t mid;
+  size_t left;
+  size_t right;
+  size_t out;
 
-    rfc2231_name_clear(&info);
+  if (count < 2)
+    return;
+  mid = count / 2;
+  rfc2231_sort(entries, scratch, mid);
+  rfc2231_sort(entries + mid, scratch + mid, count - mid);
+  if (rfc2231_entry_compare(entries + mid - 1, entries + mid) <= 0)
+    return;
+  left = 0;
+  right = mid;
+  for(out = 0 ; out < count ; out ++) {
+    if (right == count || (left < mid &&
+          rfc2231_entry_compare(entries + left, entries + right) <= 0))
+      scratch[out] = entries[left ++];
+    else
+      scratch[out] = entries[right ++];
   }
-
-  return NULL;
+  memcpy(entries, scratch, count * sizeof(* entries));
 }
 
 static int rfc2231_decode_continuation(
-    clist /* struct mailmime_parameter * */ * parameters, const char * base,
-    char ** result)
+    struct rfc2231_entry * entries, size_t count, char ** result)
 {
   MMAPString * decoded;
   char * charset;
   int found;
   int section;
+  size_t i;
   int r;
 
   decoded = mmap_string_new("");
@@ -303,14 +328,20 @@ static int rfc2231_decode_continuation(
   charset = NULL;
   found = 0;
 
-  for(section = 0 ; ; section ++) {
+  i = 0;
+  for(section = 0 ; i < count ; ) {
     struct mailmime_parameter * param;
     const char * value;
     int encoded;
 
-    param = rfc2231_find_section(parameters, base, section, &encoded);
-    if (param == NULL)
+    if (entries[i].name.section != section)
       break;
+    param = entries[i].param;
+    encoded = entries[i].name.encoded;
+    /* Ignore later duplicates of this section. */
+    do {
+      i ++;
+    } while (i < count && entries[i].name.section == section);
 
     found = 1;
     value = param->pa_value;
@@ -333,6 +364,9 @@ static int rfc2231_decode_continuation(
 
     if (r != MAILIMF_NO_ERROR)
       goto err;
+    if (section == INT_MAX)
+      break;
+    section ++;
   }
 
   if (!found) {
@@ -395,158 +429,182 @@ static int rfc2231_decode_single_extended(struct mailmime_parameter * param,
   return r;
 }
 
-static int rfc2231_decode_for_base(
-    clist /* struct mailmime_parameter * */ * parameters, const char * base,
-    char ** result)
+/* Decode one sorted group, preserving the contiguous-prefix and fallback
+ * rules. The group contains no malformed extended names. */
+static int rfc2231_decode_group(struct rfc2231_entry * entries,
+    size_t count, char ** result)
 {
-  struct mailmime_parameter * param;
-  int r;
+  struct mailmime_parameter * single;
+  size_t i;
 
-  r = rfc2231_decode_continuation(parameters, base, result);
-  if (r == MAILIMF_NO_ERROR)
-    return MAILIMF_NO_ERROR;
-  if (r != MAILIMF_ERROR_PARSE)
-    return r;
+  single = NULL;
+  for(i = 0 ; i < count ; i ++) {
+    int section;
 
-  param = rfc2231_find_single_extended(parameters, base);
-  if (param == NULL)
-    return MAILIMF_ERROR_PARSE;
-
-  return rfc2231_decode_single_extended(param, result);
-}
-
-static int rfc2231_base_was_seen(clist /* char * */ * seen, const char * base)
-{
-  clistiter * cur;
-
-  for(cur = clist_begin(seen) ; cur != NULL ; cur = clist_next(cur)) {
-    char * seen_base;
-
-    seen_base = clist_content(cur);
-    if (strcasecmp(seen_base, base) == 0)
-      return 1;
-  }
-
-  return 0;
-}
-
-static int rfc2231_remove_base_parameters(
-    clist /* struct mailmime_parameter * */ * parameters,
-    const char * base)
-{
-  clistiter * cur;
-
-  for(cur = clist_begin(parameters) ; cur != NULL ; ) {
-    struct mailmime_parameter * param;
-
-    param = clist_content(cur);
-    if (mailmime_rfc2231_parameter_has_base(param->pa_name, base)) {
-      cur = clist_delete(parameters, cur);
-      mailmime_parameter_free(param);
+    section = rfc2231_entry_section(entries + i);
+    if (section == -1 && single == NULL)
+      single = entries[i].param;
+    if (section >= 0) {
+      if (section == 0)
+        return rfc2231_decode_continuation(entries + i, count - i, result);
+      break;
     }
-    else
-      cur = clist_next(cur);
   }
-
-  return MAILIMF_NO_ERROR;
+  if (single != NULL)
+    return rfc2231_decode_single_extended(single, result);
+  return MAILIMF_ERROR_PARSE;
 }
 
 int mailmime_rfc2231_normalize_parameters(
     clist /* struct mailmime_parameter * */ * parameters)
 {
-  clist /* char * */ * seen;
+  struct rfc2231_entry * entries;
+  struct rfc2231_entry * scratch;
+  struct rfc2231_slot * slots;
+  clist * replacements;
   clistiter * cur;
+  size_t count;
+  size_t used;
+  size_t i;
   int res;
 
-  seen = clist_new();
-  if (seen == NULL)
-    return MAILIMF_ERROR_MEMORY;
-
-  res = MAILIMF_NO_ERROR;
-
+  /* Avoid temporary allocations for the common non-RFC-2231 case. */
   for(cur = clist_begin(parameters) ; cur != NULL ; cur = clist_next(cur)) {
     struct mailmime_parameter * param;
-    struct rfc2231_name info;
-    char * decoded_value;
-    char * decoded_name;
-    struct mailmime_parameter * decoded_param;
-    int r;
 
     param = clist_content(cur);
-    r = rfc2231_name_parse(param->pa_name, &info);
-    if (r != MAILIMF_NO_ERROR) {
-      res = r;
-      goto free_seen;
-    }
+    if (strchr(param->pa_name, '*') != NULL)
+      break;
+  }
+  if (cur == NULL)
+    return MAILIMF_NO_ERROR;
 
-    if (!info.valid || rfc2231_base_was_seen(seen, info.base)) {
-      rfc2231_name_clear(&info);
+  count = (size_t) clist_count(parameters);
+  if (count > (size_t) -1 / sizeof(* entries) ||
+      count > (size_t) -1 / sizeof(* slots))
+    return MAILIMF_ERROR_MEMORY;
+  entries = malloc(count * sizeof(* entries));
+  scratch = malloc(count * sizeof(* scratch));
+  slots = calloc(count, sizeof(* slots));
+  replacements = clist_new();
+  used = 0;
+  res = MAILIMF_ERROR_MEMORY;
+  if (entries == NULL || scratch == NULL || slots == NULL ||
+      replacements == NULL)
+    goto cleanup;
+
+  i = 0;
+  for(cur = clist_begin(parameters) ; cur != NULL ; cur = clist_next(cur), i ++) {
+    struct mailmime_parameter * param;
+    struct rfc2231_entry * entry;
+
+    param = clist_content(cur);
+    slots[i].iter = cur;
+    entry = entries + used;
+    res = rfc2231_name_parse(param->pa_name, &entry->name);
+    if (res != MAILIMF_NO_ERROR) {
+      rfc2231_name_clear(&entry->name);
+      goto cleanup;
+    }
+    /* Invalid starred names are never removed by a successful group. */
+    if (!entry->name.valid && strchr(param->pa_name, '*') != NULL) {
+      rfc2231_name_clear(&entry->name);
       continue;
     }
+    entry->param = param;
+    entry->original_index = i;
+    used ++;
+  }
+  rfc2231_sort(entries, scratch, used);
 
-    decoded_value = NULL;
-    r = rfc2231_decode_for_base(parameters, info.base, &decoded_value);
-    if (r == MAILIMF_ERROR_PARSE) {
-      rfc2231_name_clear(&info);
+  /* Group members are contiguous after sorting. Decode once per base and
+   * remember the first valid extended occurrence for output order/case. */
+  for(i = 0 ; i < used ; ) {
+    size_t end;
+    size_t j;
+    size_t first;
+    char * value;
+    char * name;
+    struct mailmime_parameter * replacement;
+
+    end = i + 1;
+    while (end < used && strcasecmp(rfc2231_entry_base(entries + i),
+          rfc2231_entry_base(entries + end)) == 0)
+      end ++;
+    first = used; /* replaced below by a sorted-array index */
+    for(j = i ; j < end ; j ++) {
+      if (entries[j].name.valid && (first == used ||
+            entries[j].original_index < entries[first].original_index))
+        first = j;
+    }
+    if (first == used) {
+      i = end;
       continue;
     }
-    if (r != MAILIMF_NO_ERROR) {
-      rfc2231_name_clear(&info);
-      res = r;
-      goto free_seen;
+    res = rfc2231_decode_group(entries + i, end - i, &value);
+    if (res == MAILIMF_ERROR_PARSE) {
+      i = end;
+      continue;
     }
-
-    decoded_name = strdup(info.base);
-    if (decoded_name == NULL) {
-      free(decoded_value);
-      rfc2231_name_clear(&info);
+    if (res != MAILIMF_NO_ERROR)
+      goto cleanup;
+    name = strdup(entries[first].name.base);
+    if (name == NULL) {
+      free(value);
       res = MAILIMF_ERROR_MEMORY;
-      goto free_seen;
+      goto cleanup;
     }
-
-    decoded_param = mailmime_parameter_new(decoded_name, decoded_value);
-    if (decoded_param == NULL) {
-      free(decoded_name);
-      free(decoded_value);
-      rfc2231_name_clear(&info);
+    replacement = mailmime_parameter_new(name, value);
+    if (replacement == NULL) {
+      free(name);
+      free(value);
       res = MAILIMF_ERROR_MEMORY;
-      goto free_seen;
+      goto cleanup;
     }
-
-    decoded_name = strdup(info.base);
-    if (decoded_name == NULL) {
-      mailmime_parameter_free(decoded_param);
-      rfc2231_name_clear(&info);
-      res = MAILIMF_ERROR_MEMORY;
-      goto free_seen;
-    }
-
-    r = clist_append(seen, decoded_name);
-    if (r < 0) {
-      free(decoded_name);
-      mailmime_parameter_free(decoded_param);
-      rfc2231_name_clear(&info);
-      res = MAILIMF_ERROR_MEMORY;
-      goto free_seen;
-    }
-
-    rfc2231_remove_base_parameters(parameters, info.base);
-
-    r = clist_append(parameters, decoded_param);
-    if (r < 0) {
-      mailmime_parameter_free(decoded_param);
-      rfc2231_name_clear(&info);
-      res = MAILIMF_ERROR_MEMORY;
-      goto free_seen;
-    }
-
-    rfc2231_name_clear(&info);
-    cur = clist_begin(parameters);
+    slots[entries[first].original_index].replacement = replacement;
+    for(j = i ; j < end ; j ++)
+      slots[entries[j].original_index].remove = 1;
+    i = end;
   }
 
- free_seen:
-  clist_foreach(seen, rfc2231_free_string, NULL);
-  clist_free(seen);
+  /* Allocate all new list nodes before mutating the caller's list. */
+  for(i = 0 ; i < count ; i ++) {
+    if (slots[i].replacement != NULL) {
+      if (clist_append(replacements, slots[i].replacement) < 0) {
+        res = MAILIMF_ERROR_MEMORY;
+        goto cleanup;
+      }
+      slots[i].replacement = NULL;
+    }
+  }
+  for(i = 0 ; i < count ; i ++) {
+    if (slots[i].remove) {
+      struct mailmime_parameter * param;
+
+      param = clist_content(slots[i].iter);
+      clist_delete(parameters, slots[i].iter);
+      mailmime_parameter_free(param);
+    }
+  }
+  clist_concat(parameters, replacements);
+  res = MAILIMF_NO_ERROR;
+
+ cleanup:
+  for(i = 0 ; i < used ; i ++)
+    rfc2231_name_clear(&entries[i].name);
+  if (slots != NULL) {
+    for(i = 0 ; i < count ; i ++) {
+      if (slots[i].replacement != NULL)
+        mailmime_parameter_free(slots[i].replacement);
+    }
+  }
+  if (replacements != NULL) {
+    clist_foreach(replacements, rfc2231_free_parameter, NULL);
+    clist_free(replacements);
+  }
+  free(slots);
+  free(scratch);
+  free(entries);
   return res;
 }
 

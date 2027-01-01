@@ -453,6 +453,180 @@ static void check_rfc2231_content_disposition_filename(void)
   mailmime_disposition_free(disposition);
 }
 
+static void check_rfc2231_group_order(void)
+{
+  static const struct {
+    const char * name;
+    const char * value;
+  } expected[] = {
+    { "charset", "utf-8" },
+    { "bad*x", "keep" },
+    { "lost*1", "keep" },
+    { "plain", "keep" },
+    { "Name", "first second" },
+    { "other", "AB" },
+    { "gap", "prefix" },
+    { "single", "first" },
+    { "fallback", "extended" },
+    { "split", "\xE2\x82\xAC" },
+  };
+  const char * input = "application/pdf; charset=utf-8; Name*1=second; "
+      "other*1=B; name=old; bad*x=keep; lost*1=keep; "
+      "name*0*=utf-8''first%20; NAME*0=duplicate; name*=ignored; "
+      "other*0=A; gap*0=prefix; gap*2=ignored; plain=keep; "
+      "single*=first; single*=duplicate; fallback*2=ignored; "
+      "fallback*=extended; split*0*=utf-8''%E2; split*1*=%82%AC";
+  struct mailmime_content * content;
+  clistiter * cur;
+  size_t indx;
+  size_t i;
+  int r;
+
+  indx = 0;
+  content = NULL;
+  r = mailmime_content_parse(input, strlen(input), &indx, &content);
+  assert_parse_consumes(r, indx, input);
+  assert(clist_count(content->ct_parameters) ==
+      sizeof(expected) / sizeof(expected[0]));
+  i = 0;
+  for(cur = clist_begin(content->ct_parameters) ; cur != NULL ; cur = clist_next(cur)) {
+    struct mailmime_parameter * param = clist_content(cur);
+    assert(strcmp(param->pa_name, expected[i].name) == 0);
+    assert(strcmp(param->pa_value, expected[i].value) == 0);
+    i ++;
+  }
+  mailmime_content_free(content);
+}
+
+static void check_rfc2231_adjacent_groups(void)
+{
+  const char * input = "text/plain; a*=one; B*=two; c*=three";
+  struct mailmime_content * content;
+  size_t indx;
+  int r;
+
+  indx = 0;
+  content = NULL;
+  r = mailmime_content_parse(input, strlen(input), &indx, &content);
+  assert_parse_consumes(r, indx, input);
+  assert(clist_count(content->ct_parameters) == 3);
+  assert(strcmp(parameter_at(content, 0)->pa_name, "a") == 0);
+  assert(strcmp(parameter_at(content, 0)->pa_value, "one") == 0);
+  assert(strcmp(parameter_at(content, 1)->pa_name, "B") == 0);
+  assert(strcmp(parameter_at(content, 1)->pa_value, "two") == 0);
+  assert(strcmp(parameter_at(content, 2)->pa_name, "c") == 0);
+  assert(strcmp(parameter_at(content, 2)->pa_value, "three") == 0);
+  mailmime_content_free(content);
+}
+
+static void check_rfc2231_large_groups(void)
+{
+  MMAPString * input;
+  struct mailmime_content * content;
+  clistiter * cur;
+  size_t indx;
+  int i;
+  int r;
+  char fragment[80];
+
+  input = mmap_string_new("text/plain");
+  assert(input != NULL);
+  for(i = 0 ; i < 20000 ; i ++) {
+    snprintf(fragment, sizeof(fragment), "; a%d*0*=utf-8''v%d", i, i);
+    assert(mmap_string_append(input, fragment) != NULL);
+  }
+  indx = 0;
+  content = NULL;
+  r = mailmime_content_parse(input->str, input->len, &indx, &content);
+  assert(r == MAILIMF_NO_ERROR);
+  assert(indx == input->len);
+  assert(clist_count(content->ct_parameters) == 20000);
+  i = 0;
+  for(cur = clist_begin(content->ct_parameters) ; cur != NULL ; cur = clist_next(cur)) {
+    struct mailmime_parameter * param = clist_content(cur);
+    snprintf(fragment, sizeof(fragment), "a%d", i);
+    assert(strcmp(param->pa_name, fragment) == 0);
+    snprintf(fragment, sizeof(fragment), "v%d", i);
+    assert(strcmp(param->pa_value, fragment) == 0);
+    i ++;
+  }
+  mailmime_content_free(content);
+  mmap_string_free(input);
+}
+
+static void check_rfc2231_many_sections(void)
+{
+  MMAPString * input;
+  struct mailmime_content * content;
+  struct mailmime_parameter * param;
+  size_t indx;
+  int i;
+  int r;
+  char fragment[64];
+
+  input = mmap_string_new("text/plain");
+  assert(input != NULL);
+  for(i = 4999 ; i >= 0 ; i --) {
+    snprintf(fragment, sizeof(fragment), "; name*%d=%c", i, 'a' + i % 26);
+    assert(mmap_string_append(input, fragment) != NULL);
+  }
+  indx = 0;
+  content = NULL;
+  r = mailmime_content_parse(input->str, input->len, &indx, &content);
+  assert(r == MAILIMF_NO_ERROR);
+  assert(indx == input->len);
+  assert(clist_count(content->ct_parameters) == 1);
+  param = parameter_at(content, 0);
+  assert(strcmp(param->pa_name, "name") == 0);
+  assert(strlen(param->pa_value) == 5000);
+  for(i = 0 ; i < 5000 ; i ++)
+    assert(param->pa_value[i] == 'a' + i % 26);
+  mailmime_content_free(content);
+  mmap_string_free(input);
+}
+
+static void check_rfc2231_section_overflow(void)
+{
+  const char * input = "text/plain; name*999999999999999999999999=raw; name*=good";
+  struct mailmime_content * content;
+  size_t indx;
+  int r;
+
+  indx = 0;
+  content = NULL;
+  r = mailmime_content_parse(input, strlen(input), &indx, &content);
+  assert_parse_consumes(r, indx, input);
+  assert(clist_count(content->ct_parameters) == 2);
+  assert(strcmp(parameter_at(content, 0)->pa_name,
+        "name*999999999999999999999999") == 0);
+  assert(strcmp(parameter_at(content, 1)->pa_name, "name") == 0);
+  assert(strcmp(parameter_at(content, 1)->pa_value, "good") == 0);
+  mailmime_content_free(content);
+}
+
+static void check_rfc2231_disposition_group_order(void)
+{
+  const char * input = "attachment; filename=old; filename*1=report.pdf; "
+      "other*=value; FILENAME*0*=utf-8''new%20; filename*0=duplicate; filename*=ignored";
+  struct mailmime_disposition * disposition;
+  struct mailmime_disposition_parm * parameter;
+  size_t indx;
+  int r;
+
+  indx = 0;
+  disposition = NULL;
+  r = mailmime_disposition_parse(input, strlen(input), &indx, &disposition);
+  assert_parse_consumes(r, indx, input);
+  assert(clist_count(disposition->dsp_parms) == 2);
+  parameter = disposition_parameter_at(disposition, 0);
+  assert(parameter->pa_type == MAILMIME_DISPOSITION_PARM_PARAMETER);
+  assert(strcmp(parameter->pa_data.pa_parameter->pa_name, "other*") == 0);
+  parameter = disposition_parameter_at(disposition, 1);
+  assert(parameter->pa_type == MAILMIME_DISPOSITION_PARM_FILENAME);
+  assert(strcmp(parameter->pa_data.pa_filename, "new report.pdf") == 0);
+  mailmime_disposition_free(disposition);
+}
+
 static void check_transfer_decoders(void)
 {
   const char * base64_input = "SGVsbG8sIGJhc2U2NCE=\r\n";
@@ -742,6 +916,12 @@ static const struct mime_parser_case parser_cases[] = {
   { "encoded structured field recovery", check_encoded_structured_field_recovery },
   { "RFC 2231 content type parameters", check_rfc2231_content_type_parameters },
   { "RFC 2231 disposition filename", check_rfc2231_content_disposition_filename },
+  { "RFC 2231 group order", check_rfc2231_group_order },
+  { "RFC 2231 adjacent groups", check_rfc2231_adjacent_groups },
+  { "RFC 2231 large groups", check_rfc2231_large_groups },
+  { "RFC 2231 many sections", check_rfc2231_many_sections },
+  { "RFC 2231 section overflow", check_rfc2231_section_overflow },
+  { "RFC 2231 disposition group order", check_rfc2231_disposition_group_order },
   { "transfer decoders", check_transfer_decoders },
   { "RFC 2047 encoded words", check_rfc2047_encoded_words },
   { "RFC 822 multipart file", check_rfc822_multipart_file },
