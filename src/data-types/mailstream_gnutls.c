@@ -380,7 +380,8 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
   if (ssl_data->write_event == NULL)
     goto close_read_event;
 #endif
-  
+
+  gnutls_session_set_ptr(session, NULL);
   mailstream_ssl_context_free(ssl_context);
 
   return ssl_data;
@@ -456,7 +457,9 @@ static mailstream_low * mailstream_low_ssl_open_full(int fd, int starttls, time_
   return s;
 
  free_ssl_data:
-  ssl_data_free(ssl_data);
+   gnutls_certificate_free_credentials(ssl_data->xcred);
+   gnutls_deinit(ssl_data->session);
+   ssl_data_free(ssl_data);
  err:
   return NULL;
 }
@@ -998,8 +1001,16 @@ int mailstream_gnutls_ssl_set_client_private_key_data(struct mailstream_ssl_cont
 int mailstream_gnutls_ssl_set_server_certicate(struct mailstream_ssl_context * ssl_context, 
     char * CAfile, char * CApath)
 {
-  /* not implemented */
-  return -1;
+  if (!ssl_context->tls.active) {
+    return -1;
+  }
+  if ((!CAfile && !CApath) ||
+      mailstream_tls_string(&ssl_context->tls.ca_file, CAfile) ||
+      mailstream_tls_string(&ssl_context->tls.ca_path, CApath)) {
+    ssl_context->tls.error = MAILSTREAM_TLS_ERROR_CONFIGURATION;
+    return -1;
+  }
+  return 0;
 }
 
 LIBETPAN_EXPORT
@@ -1175,3 +1186,122 @@ mailstream_low_driver * mailstream_gnutls_low_driver(void)
 
 
 #endif /* HAVE_GNUTLS */
+
+#include "mailstream_tls_internal.h"
+int mailstream_tls_verify_gnutls(const carray * chain,
+    const mailstream_tls_options * o, mailstream_tls_result * r)
+{
+#if defined(HAVE_GNUTLS) && GNUTLS_VERSION_NUMBER >= 0x030600
+  gnutls_x509_trust_list_t trust = NULL;
+  gnutls_x509_crt_t * certs = NULL;
+  gnutls_typed_vdata_st data[2];
+  unsigned int n, i, count = 0, bits = 0, known;
+  int status = MAILSTREAM_TLS_ERROR_MEMORY, err;
+  if (!chain || !(n = carray_count((carray *) chain))) {
+    return MAILSTREAM_TLS_ERROR_EVALUATION;
+  }
+  if (gnutls_global_init() < 0) {
+    return MAILSTREAM_TLS_ERROR_EVALUATION;
+  }
+  if (gnutls_x509_trust_list_init(&trust, 0) < 0) {
+    goto done;
+  }
+  certs = calloc(n, sizeof(*certs));
+  if (!certs) {
+    goto done;
+  }
+  status = MAILSTREAM_TLS_ERROR_CONFIGURATION;
+  if (o->trust_source != MAILSTREAM_TLS_TRUST_CUSTOM_ONLY &&
+      gnutls_x509_trust_list_add_system_trust(trust, 0, 0) < 0) {
+    goto done;
+  }
+  if (o->ca_file && gnutls_x509_trust_list_add_trust_file(trust, o->ca_file,
+                        NULL, GNUTLS_X509_FMT_PEM, 0, 0) <= 0) {
+    goto done;
+  }
+  if (o->ca_path && gnutls_x509_trust_list_add_trust_dir(trust, o->ca_path,
+                        NULL, GNUTLS_X509_FMT_PEM, 0, 0) <= 0) {
+    goto done;
+  }
+  if (o->trust_source == MAILSTREAM_TLS_TRUST_CUSTOM_ONLY &&
+      !carray_count(o->anchors) && !o->ca_file && !o->ca_path) {
+    goto done;
+  }
+  if (o->trust_source != MAILSTREAM_TLS_TRUST_DEFAULT) {
+    for (i = 0; i < carray_count(o->anchors); i++) {
+      MMAPString * s = carray_get(o->anchors, i);
+      gnutls_datum_t der = {(unsigned char *) s->str, (unsigned int) s->len};
+      if (gnutls_x509_trust_list_add_trust_mem(
+              trust, &der, NULL, GNUTLS_X509_FMT_DER, 0, 0) <= 0) {
+        goto done;
+      }
+    }
+  }
+  status = MAILSTREAM_TLS_ERROR_EVALUATION;
+  for (i = 0; i < n; i++) {
+    MMAPString * s = carray_get((carray *) chain, i);
+    gnutls_datum_t der = {(unsigned char *) s->str, (unsigned int) s->len};
+    if (gnutls_x509_crt_init(&certs[i]) < 0) {
+      goto done;
+    }
+    count++;
+    if (gnutls_x509_crt_import(certs[i], &der, GNUTLS_X509_FMT_DER) < 0) {
+      goto done;
+    }
+  }
+  memset(data, 0, sizeof(data));
+  data[0].type = GNUTLS_DT_DNS_HOSTNAME;
+  data[0].data = (void *) o->peer_name;
+  data[1].type = GNUTLS_DT_KEY_PURPOSE_OID;
+  data[1].data = (void *) GNUTLS_KP_TLS_WWW_SERVER;
+  err = gnutls_x509_trust_list_verify_crt2(
+      trust, certs, n, data, 2, 0, &bits, NULL);
+  r->native_error = err < 0 ? err : (long) bits;
+  if (err < 0) {
+    goto done;
+  }
+  if (bits & GNUTLS_CERT_SIGNER_NOT_FOUND) {
+    r->failures |= MAILSTREAM_TLS_FAILURE_UNTRUSTED;
+  }
+  if (bits & GNUTLS_CERT_UNEXPECTED_OWNER) {
+    r->failures |= MAILSTREAM_TLS_FAILURE_IDENTITY;
+  }
+  if (bits & GNUTLS_CERT_EXPIRED) {
+    r->failures |= MAILSTREAM_TLS_FAILURE_EXPIRED;
+  }
+  if (bits & GNUTLS_CERT_NOT_ACTIVATED) {
+    r->failures |= MAILSTREAM_TLS_FAILURE_NOT_YET_VALID;
+  }
+  known = GNUTLS_CERT_INVALID | GNUTLS_CERT_SIGNER_NOT_FOUND |
+          GNUTLS_CERT_UNEXPECTED_OWNER | GNUTLS_CERT_EXPIRED |
+          GNUTLS_CERT_NOT_ACTIVATED;
+  if ((bits & ~known) || (bits && !r->failures)) {
+    r->failures |= MAILSTREAM_TLS_FAILURE_OTHER;
+  }
+  /* GnuTLS may stop at the first invalid chain certificate. Only an identity
+   * exception can be complete: repeat full chain/purpose evaluation without
+   * the reference identity and require a clean result. */
+  if (r->failures == MAILSTREAM_TLS_FAILURE_IDENTITY) {
+    unsigned int chain_bits = 0;
+    err = gnutls_x509_trust_list_verify_crt2(
+        trust, certs, n, &data[1], 1, 0, &chain_bits, NULL);
+    r->complete = err >= 0 && !chain_bits;
+  }
+  status = bits ? MAILSTREAM_TLS_ERROR_CERTIFICATE : 0;
+done:
+  for (i = 0; i < count; i++) {
+    gnutls_x509_crt_deinit(certs[i]);
+  }
+  free(certs);
+  if (trust) {
+    gnutls_x509_trust_list_deinit(trust, 1);
+  }
+  gnutls_global_deinit();
+  return status;
+#else
+  (void) chain;
+  (void) o;
+  (void) r;
+  return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+#endif
+}

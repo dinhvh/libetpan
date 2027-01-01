@@ -346,7 +346,8 @@ if test "x$with_gnutls" != "xno"; then
 fi
 if test "x$with_gnutls" = "xyes"; then
   AC_DEFINE([HAVE_GNUTLS], 1, [Define if GnuTLS is available])
-  GNUTLSLIB="-lgnutls -lgcrypt -lgpg-error -lz"
+  dnl GnuTLS owns its crypto dependencies; modern releases use nettle.
+  GNUTLSLIB="-lgnutls"
 else
   GNUTLSLIB=""
 fi
