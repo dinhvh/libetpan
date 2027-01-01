@@ -52,6 +52,7 @@
 #endif
 
 #include "mailstream_cfstream.h"
+#include "mailstream_tls_internal.h"
 
 #define DEFAULT_IMAP_PORT 143
 #define SERVICE_NAME_IMAP "imap2"
@@ -115,7 +116,11 @@ int mailimap_socket_starttls_with_server_name_callback(mailimap * f,
   mailstream_low * new_low;
   int r;
   int fd;
-  
+
+  if (!server_name &&
+      mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE) {
+    server_name = mailstream_socket_peer_name(f->imap_stream, NULL);
+  }
   low = mailstream_get_low(f->imap_stream);
   if (low->driver == mailstream_cfstream_driver) {
     // won't use callback
@@ -137,9 +142,14 @@ int mailimap_socket_starttls_with_server_name_callback(mailimap * f,
   
   new_low = mailstream_low_tls_open_with_server_name_callback_timeout(fd, f->imap_timeout,
     server_name, callback, data);
-  if (new_low == NULL)
+  if (new_low == NULL) {
+    if (mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE) {
+      mailstream_close(f->imap_stream);
+      f->imap_stream = NULL;
+    }
     return MAILIMAP_ERROR_STREAM;
-  
+  }
+
   mailstream_low_free(low);
   mailstream_set_low(f->imap_stream, new_low);
   
@@ -163,6 +173,10 @@ static int mailimap_cfsocket_starttls(mailimap * f, const char * server_name)
   mailstream_cfstream_set_ssl_verification_mask(f->imap_stream, MAILSTREAM_CFSTREAM_SSL_NO_VERIFICATION);
   r = mailstream_cfstream_set_ssl_enabled(f->imap_stream, 1);
   if (r < 0) {
+    if (mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE) {
+      mailstream_close(f->imap_stream);
+      f->imap_stream = NULL;
+    }
     return MAILIMAP_ERROR_SSL;
   }
   

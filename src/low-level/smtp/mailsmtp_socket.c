@@ -42,6 +42,7 @@
 #include "mailsmtp.h"
 
 #include "mailstream_cfstream.h"
+#include "mailstream_tls_internal.h"
 #include "connect.h"
 
 #include <stdlib.h>
@@ -107,6 +108,10 @@ int mailsmtp_socket_starttls_with_server_name_callback(mailsmtp * session,
   mailstream_low * low;
   mailstream_low * new_low;
 
+  if (!server_name &&
+      mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE) {
+    server_name = mailstream_socket_peer_name(session->stream, NULL);
+  }
   low = mailstream_get_low(session->stream);
   if (low->driver == mailstream_cfstream_driver) {
     // won't use callback
@@ -123,8 +128,13 @@ int mailsmtp_socket_starttls_with_server_name_callback(mailsmtp * session,
 
   new_low = mailstream_low_tls_open_with_server_name_callback_timeout(fd,
       session->smtp_timeout, server_name, callback, data);
-  if (new_low == NULL)
+  if (new_low == NULL) {
+    if (mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE) {
+      mailstream_close(session->stream);
+      session->stream = NULL;
+    }
     return MAILSMTP_ERROR_SSL;
+  }
 
   mailstream_low_free(low);
   mailstream_set_low(session->stream, new_low);
@@ -145,6 +155,10 @@ static int mailsmtp_cfsocket_starttls(mailsmtp * session, const char * server_na
   mailstream_cfstream_set_ssl_verification_mask(session->stream, MAILSTREAM_CFSTREAM_SSL_NO_VERIFICATION);
   r = mailstream_cfstream_set_ssl_enabled(session->stream, 1);
   if (r < 0) {
+    if (mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE) {
+      mailstream_close(session->stream);
+      session->stream = NULL;
+    }
     return MAILSMTP_ERROR_SSL;
   }
   

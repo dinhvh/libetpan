@@ -30,6 +30,8 @@ with tempfile.TemporaryDirectory(prefix='libetpan-tls-') as tmp:
             ('wrong.example', str(root / 'ca.der'), '0', '8'),
             ('localhost', '-', '0', '8'),
             ('wrong.example', '-', '1', '0'),
+            ('localhost', '-', '2', '0'),
+            ('localhost', '-', '3', '8'),
         ]:
             listener = socket.socket()
             listener.bind(('127.0.0.1', 0))

@@ -21,10 +21,6 @@ int mailstream_tls_set_default_mode(enum mailstream_tls_default_mode mode)
       mode != MAILSTREAM_TLS_DEFAULT_SECURE) {
     return MAILSTREAM_TLS_ERROR_ARGUMENT;
   }
-  /* Enabled once legacy verification gates are installed. */
-  if (mode == MAILSTREAM_TLS_DEFAULT_SECURE) {
-    return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
-  }
   default_mode = mode;
   return MAILSTREAM_TLS_OK;
 }

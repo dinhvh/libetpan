@@ -37,11 +37,25 @@ int main(int argc, char ** argv)
     assert(!mailstream_tls_options_set_trust_source(
         o, MAILSTREAM_TLS_TRUST_CUSTOM_ONLY));
   }
-  if (atoi(argv[6])) {
+  if (atoi(argv[6]) == 1) {
     assert(!mailstream_tls_options_set_verification(
         o, MAILSTREAM_TLS_VERIFY_APPLICATION_MANAGED));
   }
   expected = atoi(argv[7]);
+  if (atoi(argv[6]) >= 2) {
+    enum mailstream_ssl_connect_error error;
+    assert(!mailstream_tls_set_default_mode(
+        atoi(argv[6]) == 3 ? MAILSTREAM_TLS_DEFAULT_SECURE
+                           : MAILSTREAM_TLS_DEFAULT_LEGACY));
+    s = mailstream_ssl_connect_timeout(
+        argv[2], (uint16_t) atoi(argv[3]), 5, NULL, NULL, &error);
+    assert((s != NULL) == (expected == 0));
+    if (s) {
+      mailstream_close(s);
+    }
+    mailstream_tls_options_free(o);
+    return 0;
+  }
   status = mailstream_ssl_connect_with_options(
       argv[2], (uint16_t) atoi(argv[3]), 5, o, &s, &r);
   if (status != expected) {
@@ -62,7 +76,7 @@ int main(int argc, char ** argv)
   if (expected == MAILSTREAM_TLS_ERROR_CERTIFICATE) {
     assert(mailstream_tls_result_get_verdict(r) == MAILSTREAM_TLS_REJECTED);
   }
-  if (atoi(argv[6])) {
+  if (atoi(argv[6]) == 1) {
     assert(
         mailstream_tls_result_get_verdict(r) == MAILSTREAM_TLS_NOT_EVALUATED);
   }

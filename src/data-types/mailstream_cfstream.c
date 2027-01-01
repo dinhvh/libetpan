@@ -1045,8 +1045,9 @@ int mailstream_cfstream_set_ssl_enabled(mailstream * s, int ssl_enabled)
   if (!cfstream_data->tls.options) {
     cfstream_data->tls.active =
         mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE;
-    if (mailstream_tls_string(
-            &cfstream_data->tls.name, cfstream_data->ssl_peer_name)) {
+    if (mailstream_tls_string(&cfstream_data->tls.name,
+            cfstream_data->ssl_peer_name ? cfstream_data->ssl_peer_name
+                                         : cfstream_data->endpoint_name)) {
       return -1;
     }
   }

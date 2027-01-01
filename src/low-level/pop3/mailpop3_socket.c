@@ -41,6 +41,7 @@
 
 #include "mailpop3.h"
 #include "mailstream_cfstream.h"
+#include "mailstream_tls_internal.h"
 
 #include "connect.h"
 #ifdef HAVE_NETINET_IN_H
@@ -106,7 +107,11 @@ int mailpop3_socket_starttls_with_server_name_callback(mailpop3 * f,
   int fd;
   mailstream_low * low;
   mailstream_low * new_low;
-  
+
+  if (!server_name &&
+      mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE) {
+    server_name = mailstream_socket_peer_name(f->pop3_stream, NULL);
+  }
   low = mailstream_get_low(f->pop3_stream);
   if (low->driver == mailstream_cfstream_driver) {
     // won't use callback
@@ -128,9 +133,14 @@ int mailpop3_socket_starttls_with_server_name_callback(mailpop3 * f,
   
   new_low = mailstream_low_tls_open_with_server_name_callback_timeout(fd,
       f->pop3_timeout, server_name, callback, data);
-  if (new_low == NULL)
+  if (new_low == NULL) {
+    if (mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE) {
+      mailstream_close(f->pop3_stream);
+      f->pop3_stream = NULL;
+    }
     return MAILPOP3_ERROR_SSL;
-  
+  }
+
   mailstream_low_free(low);
   mailstream_set_low(f->pop3_stream, new_low);
   
@@ -154,6 +164,10 @@ static int mailpop3_cfsocket_starttls(mailpop3 * f, const char * server_name)
   mailstream_cfstream_set_ssl_verification_mask(f->pop3_stream, MAILSTREAM_CFSTREAM_SSL_NO_VERIFICATION);
   r = mailstream_cfstream_set_ssl_enabled(f->pop3_stream, 1);
   if (r < 0) {
+    if (mailstream_tls_get_default_mode() == MAILSTREAM_TLS_DEFAULT_SECURE) {
+      mailstream_close(f->pop3_stream);
+      f->pop3_stream = NULL;
+    }
     return MAILPOP3_ERROR_SSL;
   }
   
