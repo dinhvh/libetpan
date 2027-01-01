@@ -126,6 +126,7 @@ static mailstream_low * mailstream_gnutls_low_tls_open_with_callback_timeout(
 
 struct mailstream_ssl_data {
   int fd;
+  int gated, rejected;
   gnutls_session_t session;
   gnutls_certificate_credentials_t xcred;
   struct mailstream_cancel * cancel;
@@ -368,6 +369,8 @@ static struct mailstream_ssl_data * ssl_data_new(int fd, time_t timeout,
     goto err;
   
   ssl_data->fd = fd;
+  ssl_data->gated = ssl_context->tls.options != NULL;
+  ssl_data->rejected = 0;
   ssl_data->session = session;
   ssl_data->xcred = xcred;
   ssl_data->cancel = cancel;
@@ -605,6 +608,9 @@ static ssize_t mailstream_low_ssl_read(mailstream_low * s,
   int r;
 
   ssl_data = (struct mailstream_ssl_data *) s->data;
+  if (ssl_data->rejected) {
+    return -1;
+  }
   if (mailstream_cancel_cancelled(ssl_data->cancel))
     return -1;
   
@@ -618,6 +624,10 @@ static ssize_t mailstream_low_ssl_read(mailstream_low * s,
       return -1;
     
     case GNUTLS_E_REHANDSHAKE:
+      if (ssl_data->gated) {
+        ssl_data->rejected = 1;
+        return -1;
+      }
       do {
          r = gnutls_handshake(ssl_data->session); 
       } while (r == GNUTLS_E_AGAIN || r == GNUTLS_E_INTERRUPTED);
@@ -743,6 +753,9 @@ static ssize_t mailstream_low_ssl_write(mailstream_low * s,
   int r;
   
   ssl_data = (struct mailstream_ssl_data *) s->data;
+  if (ssl_data->rejected) {
+    return -1;
+  }
 #ifdef WIN32
   {
     u_long nonblocking = 1;

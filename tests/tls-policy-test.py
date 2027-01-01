@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory(prefix='libetpan-tls-') as tmp:
             ('wrong.example', '-', '1', '0'),
             ('localhost', '-', '2', '0'),
             ('localhost', '-', '3', '8'),
+            ('wrong.example', str(root / 'ca.der'), '4', '8'),
         ]:
             listener = socket.socket()
             listener.bind(('127.0.0.1', 0))
@@ -42,11 +43,15 @@ with tempfile.TemporaryDirectory(prefix='libetpan-tls-') as tmp:
 
             def serve():
                 try:
-                    conn, _ = listener.accept()
-                    conn.settimeout(5)
-                    with conn:
-                        with ctx.wrap_socket(conn, server_side=True) as tls:
-                            received.append(tls.recv(1024))
+                    for attempt in range(2 if unchecked == '4' else 1):
+                        conn, _ = listener.accept()
+                        conn.settimeout(5)
+                        try:
+                            with conn:
+                                with ctx.wrap_socket(conn, server_side=True) as tls:
+                                    received.append(tls.recv(1024))
+                        except (ssl.SSLError, OSError):
+                            pass
                 except (ssl.SSLError, TimeoutError, OSError):
                     pass
                 finally:

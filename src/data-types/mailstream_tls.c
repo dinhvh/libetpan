@@ -353,6 +353,8 @@ int mailstream_tls_result_copy_certificate_chain(
            : MAILSTREAM_TLS_ERROR_ARGUMENT;
 }
 
+static int tls_exception_matches(
+    const mailstream_tls_options *, const mailstream_tls_result *);
 int mailstream_tls_check(carray * chain, const mailstream_tls_options * o,
     mailstream_tls_result * r, enum mailstream_ssl_backend backend)
 {
@@ -378,6 +380,10 @@ int mailstream_tls_check(carray * chain, const mailstream_tls_options * o,
   }
   mailstream_tls_exception_free(r->policy->exception);
   r->policy->exception = NULL;
+  if (!tls_exception_matches(o, r)) {
+    r->verdict = MAILSTREAM_TLS_REJECTED;
+    return mailstream_tls_result_status(r, MAILSTREAM_TLS_ERROR_CERTIFICATE);
+  }
   if (o->verification == MAILSTREAM_TLS_VERIFY_APPLICATION_MANAGED) {
     return mailstream_tls_result_status(r, 0);
   }
@@ -562,40 +568,159 @@ int mailstream_tls_context_check(struct mailstream_tls_context * c,
   return status;
 }
 
-/* Scoped exception placeholders. */
-int mailstream_tls_exception_create(const mailstream_tls_result * r,
-    unsigned int f, mailstream_tls_exception ** e)
+/* The authorization is immutable apart from atomic ownership and consumption. */
+#ifdef _MSC_VER
+#include <windows.h>
+static long tls_atomic_add(volatile long * p, long n)
 {
-  (void) r;
-  (void) f;
-  if (e) {
-    *e = NULL;
+  return InterlockedExchangeAdd(p, n) + n;
+}
+
+static int tls_consume(volatile long * p)
+{
+  return InterlockedCompareExchange(p, 1, 0) == 0;
+}
+#else
+static long tls_atomic_add(volatile long * p, long n)
+{
+  return __sync_add_and_fetch(p, n);
+}
+
+static int tls_consume(volatile long * p)
+{
+  return __sync_bool_compare_and_swap(p, 0, 1);
+}
+#endif
+struct mailstream_tls_exception {
+  volatile long references, consumed;
+  mailstream_tls_options * policy;
+  MMAPString * leaf;
+  enum mailstream_ssl_backend backend;
+  unsigned int failures;
+};
+
+static int same_string(const char * a, const char * b)
+{
+  return a && b ? strcmp(a, b) == 0 : a == b;
+}
+
+static int same_der(const MMAPString * a, const MMAPString * b)
+{
+  return a && b ? a->len == b->len && !memcmp(a->str, b->str, a->len) : a == b;
+}
+
+static int same_policy(
+    const mailstream_tls_options * a, const mailstream_tls_options * b)
+{
+  unsigned int i;
+  if (!same_string(a->peer_name, b->peer_name) ||
+      !same_string(a->endpoint, b->endpoint) || a->port != b->port ||
+      a->verification != b->verification ||
+      a->trust_source != b->trust_source ||
+      a->server_name_set != b->server_name_set ||
+      !same_string(a->server_name, b->server_name) ||
+      !same_string(a->ca_file, b->ca_file) ||
+      !same_string(a->ca_path, b->ca_path) ||
+      !same_der(a->client_cert, b->client_cert) ||
+      carray_count(a->anchors) != carray_count(b->anchors)) {
+    return 0;
   }
-  return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+  for (i = 0; i < carray_count(a->anchors); i++) {
+    if (!same_der(carray_get(a->anchors, i), carray_get(b->anchors, i))) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+int mailstream_tls_exception_create(const mailstream_tls_result * r,
+    unsigned int f, mailstream_tls_exception ** out)
+{
+  mailstream_tls_exception * e;
+  MMAPString * leaf;
+  if (!out) {
+    return MAILSTREAM_TLS_ERROR_ARGUMENT;
+  }
+  *out = NULL;
+  if (!r || r->status != MAILSTREAM_TLS_ERROR_CERTIFICATE ||
+      r->verdict != MAILSTREAM_TLS_REJECTED || !r->policy ||
+      !r->policy->endpoint || !r->policy->port || !r->policy->peer_name ||
+      !r->backend_set || !r->chain || !carray_count(r->chain) || !f ||
+      f != r->failures) {
+    return MAILSTREAM_TLS_ERROR_ARGUMENT;
+  }
+  if (!r->complete || (f & ~(MAILSTREAM_TLS_FAILURE_UNTRUSTED |
+                               MAILSTREAM_TLS_FAILURE_IDENTITY |
+                               MAILSTREAM_TLS_FAILURE_EXPIRED |
+                               MAILSTREAM_TLS_FAILURE_NOT_YET_VALID))) {
+    return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+  }
+  e = calloc(1, sizeof(*e));
+  if (!e) {
+    return MAILSTREAM_TLS_ERROR_MEMORY;
+  }
+  e->references = 1;
+  e->backend = r->backend;
+  e->failures = f;
+  e->policy = mailstream_tls_options_copy(r->policy);
+  leaf = carray_get(r->chain, 0);
+  e->leaf = mmap_string_new_len(leaf->str, leaf->len);
+  if (!e->policy || !e->leaf) {
+    mailstream_tls_exception_free(e);
+    return MAILSTREAM_TLS_ERROR_MEMORY;
+  }
+  *out = e;
+  return 0;
 }
 
 void mailstream_tls_exception_free(mailstream_tls_exception * e)
 {
-  (void) e;
+  if (!e || tls_atomic_add(&e->references, -1) != 0) {
+    return;
+  }
+  mailstream_tls_options_free(e->policy);
+  if (e->leaf) {
+    mmap_string_free(e->leaf);
+  }
+  free(e);
 }
 
 int mailstream_tls_options_set_exception(
     mailstream_tls_options * o, mailstream_tls_exception * e)
 {
-  (void) o;
-  (void) e;
-  return MAILSTREAM_TLS_ERROR_UNSUPPORTED;
+  if (!o) {
+    return MAILSTREAM_TLS_ERROR_ARGUMENT;
+  }
+  if (e) {
+    tls_atomic_add(&e->references, 1);
+  }
+  mailstream_tls_exception_free(o->exception);
+  o->exception = e;
+  return 0;
 }
 
 int mailstream_tls_exception_begin(mailstream_tls_exception * e)
 {
-  return e ? MAILSTREAM_TLS_ERROR_UNSUPPORTED : 0;
+  return !e || tls_consume(&e->consumed) ? 0 : MAILSTREAM_TLS_ERROR_ARGUMENT;
+}
+
+static int tls_exception_matches(
+    const mailstream_tls_options * o, const mailstream_tls_result * r)
+{
+  mailstream_tls_exception * e = o->exception;
+  return !e ||
+         (tls_atomic_add(&e->consumed, 0) == 1 && e->backend == r->backend &&
+             same_policy(o, e->policy) && r->chain && carray_count(r->chain) &&
+             same_der(e->leaf, carray_get(r->chain, 0)));
 }
 
 int mailstream_tls_exception_apply(
     const mailstream_tls_options * o, mailstream_tls_result * r)
 {
-  (void) o;
-  (void) r;
-  return MAILSTREAM_TLS_ERROR_CERTIFICATE;
+  if (!o->exception || !r->complete || !r->failures ||
+      (r->failures & ~o->exception->failures) || !tls_exception_matches(o, r)) {
+    return MAILSTREAM_TLS_ERROR_CERTIFICATE;
+  }
+  r->verdict = MAILSTREAM_TLS_ACCEPTED_BY_EXCEPTION;
+  return MAILSTREAM_TLS_OK;
 }

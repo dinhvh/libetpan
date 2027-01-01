@@ -42,7 +42,7 @@ int main(int argc, char ** argv)
         o, MAILSTREAM_TLS_VERIFY_APPLICATION_MANAGED));
   }
   expected = atoi(argv[7]);
-  if (atoi(argv[6]) >= 2) {
+  if (atoi(argv[6]) == 2 || atoi(argv[6]) == 3) {
     enum mailstream_ssl_connect_error error;
     assert(!mailstream_tls_set_default_mode(
         atoi(argv[6]) == 3 ? MAILSTREAM_TLS_DEFAULT_SECURE
@@ -90,6 +90,31 @@ int main(int argc, char ** argv)
     CFRelease(trust);
   }
 #endif
+  if (atoi(argv[6]) == 4) {
+    mailstream_tls_exception * exception = NULL;
+    assert(!mailstream_tls_exception_create(
+        r, mailstream_tls_result_get_failures(r), &exception));
+    assert(!mailstream_tls_options_set_exception(o, exception));
+    mailstream_tls_exception_free(exception);
+    mailstream_tls_result_free(r);
+    r = NULL;
+    status = mailstream_ssl_connect_with_options(
+        argv[2], (uint16_t) atoi(argv[3]), 5, o, &s, &r);
+    if (status) {
+      fprintf(stderr, "exception retry failed: %d native %ld\n", status,
+          mailstream_tls_result_get_native_error(r));
+    }
+    assert(!status && s &&
+           mailstream_tls_result_get_verdict(r) ==
+               MAILSTREAM_TLS_ACCEPTED_BY_EXCEPTION);
+    mailstream_close(s);
+    mailstream_tls_result_free(r);
+    r = NULL;
+    assert(
+        mailstream_ssl_connect_with_options(argv[2], (uint16_t) atoi(argv[3]),
+            5, o, &s, &r) == MAILSTREAM_TLS_ERROR_ARGUMENT);
+    assert(!s);
+  }
   mailstream_tls_result_free(r);
   /* Chain copies survive result and connection cleanup. */
   assert(((MMAPString *) carray_get(chain, 0))->len > 0);
