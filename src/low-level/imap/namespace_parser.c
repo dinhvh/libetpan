@@ -228,7 +228,7 @@ static int mailimap_namespace_item_parse(mailstream * fd,
   size_t cur_token = * indx;
   int r;
   int res;
-  clist /* struct mailimap_namespace_info * */ * info_list;
+  clist /* struct mailimap_namespace_info * */ * info_list = NULL;
   clistiter * cur;
   struct mailimap_namespace_item * item;
   
@@ -251,7 +251,9 @@ static int mailimap_namespace_item_parse(mailstream * fd,
                                      (mailimap_struct_destructor *)
                                      mailimap_namespace_info_free,
                                      progr_rate, progr_fun);
-  if (r == MAILIMAP_ERROR_PARSE) {
+  /* On failure the list parser frees its partial list and leaves the
+     output untouched. Propagate stream, memory and incomplete-data errors. */
+  if (r != MAILIMAP_NO_ERROR) {
     res = r;
     goto err;
   }
@@ -274,13 +276,15 @@ static int mailimap_namespace_item_parse(mailstream * fd,
   return MAILIMAP_NO_ERROR;
   
 free_info_list:
-  for(cur = clist_begin(info_list) ; cur != NULL ; cur = clist_next(cur)) {
-    struct mailimap_namespace_info * info;
-    
-    info = clist_content(cur);
-    mailimap_namespace_info_free(info);
+  if (info_list != NULL) {
+    for(cur = clist_begin(info_list) ; cur != NULL ; cur = clist_next(cur)) {
+      struct mailimap_namespace_info * info;
+
+      info = clist_content(cur);
+      mailimap_namespace_info_free(info);
+    }
+    clist_free(info_list);
   }
-  clist_free(info_list);
 err:
   return res;
 }

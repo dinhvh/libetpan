@@ -8,6 +8,8 @@
 #include "response_data_test.h"
 
 #include "imap_test_utils.h"
+#include "mailimap.h"
+#include "mailimap_parser.h"
 #include "mailimap_extension_types.h"
 #include "mailimap_types.h"
 
@@ -223,6 +225,65 @@ static void check_number_overflow(bool compressed)
   assert(data == NULL);
 }
 
+static void check_namespace_parse(const char * text, const char * remaining,
+    int expected)
+{
+  MMAPString * buffer = mmap_string_new(text);
+  mailimap * session = mailimap_new(0, NULL);
+  struct mailimap_parser_context * ctx;
+  struct mailimap_response * response = NULL;
+  mailstream * stream = NULL;
+  size_t index = 0;
+  int r;
+
+  assert(buffer != NULL);
+  assert(session != NULL);
+  ctx = mailimap_parser_context_new(session);
+  assert(ctx != NULL);
+  if (remaining != NULL) {
+    stream = imap_test_stream_from_string(remaining);
+    assert(stream != NULL);
+  }
+  r = mailimap_response_parse(stream, buffer, ctx, &index, &response, 0, NULL);
+  assert(r == expected);
+  if (expected == MAILIMAP_NO_ERROR) {
+    assert(response != NULL);
+    mailimap_response_free(response);
+  }
+  else {
+    assert(response == NULL);
+    assert(index == 0);
+  }
+  if (stream != NULL)
+    mailstream_close(stream);
+  mailimap_parser_context_free(ctx);
+  mailimap_free(session);
+  mmap_string_free(buffer);
+}
+
+static void check_namespace_errors(void)
+{
+  /* The original truncated quoted-string reproducer. */
+  check_namespace_parse("* NAMESPACE ((\"", NULL,
+      MAILIMAP_ERROR_NEEDS_MORE_DATA);
+  check_namespace_parse("* NAMESPACE (({1}\r\n", NULL,
+      MAILIMAP_ERROR_NEEDS_MORE_DATA);
+  /* A non-NULL stream reaches EOF while reading the literal prefix. */
+  check_namespace_parse("* NAMESPACE (({1}\r\n", "",
+      MAILIMAP_ERROR_STREAM);
+  /* Also exercise cleanup after an earlier namespace info was allocated. */
+  check_namespace_parse("* NAMESPACE ((\"\" \"/\")({1}\r\n", "",
+      MAILIMAP_ERROR_STREAM);
+  check_namespace_parse("* NAMESPACE ((\"\" \"/\")x", NULL,
+      MAILIMAP_ERROR_PARSE);
+  check_namespace_parse("* NAMESPACE NIL NIL NIL\r\nt OK done\r\n", NULL,
+      MAILIMAP_NO_ERROR);
+  check_namespace_parse("* NAMESPACE ((\"\" \"/\")) NIL NIL\r\nt OK done\r\n",
+      NULL, MAILIMAP_NO_ERROR);
+  check_namespace_parse("* NAMESPACE (({1}\r\n",
+      "x \"/\")) NIL NIL\r\nt OK done\r\n", MAILIMAP_NO_ERROR);
+}
+
 static const struct response_data_case cases[] = {
     { "cond-state-ok.imap",
       MAILIMAP_RESP_DATA_TYPE_COND_STATE, MAILIMAP_RESP_COND_STATE_OK },
@@ -298,6 +359,7 @@ static const char * special_case_names[] = {
   "nested-invalid-fetch-flags",
   "icloud-message-id",
   "number-overflow",
+  "namespace-errors",
 };
 
 size_t imap_response_data_test_count(void)
@@ -349,6 +411,7 @@ int imap_response_data_test_run_case(size_t index, int compressed,
     case 2: check_nested_invalid_fetch_flags(compressed != 0); break;
     case 3: check_icloud_message_id(compressed != 0); break;
     case 4: check_number_overflow(compressed != 0); break;
+    case 5: check_namespace_errors(); break;
     }
   }
   return 0;
