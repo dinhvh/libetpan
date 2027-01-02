@@ -217,18 +217,20 @@ static void cfstream_data_close(struct mailstream_cfstream_data * cfstream_data)
 
 static int cfstream_evaluate_trust(SecTrustRef secTrust)
 {
-  if (__builtin_available(macOS 10.14, iOS 13.0, *)) {
+  if (__builtin_available(macOS 10.14, iOS 12.0, *)) {
     CFErrorRef error = NULL;
     Boolean trusted;
 
     trusted = SecTrustEvaluateWithError(secTrust, &error);
-    if (error != NULL)
+    if (error != NULL) {
       CFRelease(error);
+    }
 
     return trusted ? 0 : -1;
-  }
-
-  {
+  } else {
+    /* Required on systems that predate SecTrustEvaluateWithError. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     SecTrustResultType result;
     if (SecTrustEvaluate(secTrust, &result) != errSecSuccess) {
       return -1;
@@ -237,15 +239,18 @@ static int cfstream_evaluate_trust(SecTrustRef secTrust)
                    result == kSecTrustResultUnspecified
                ? 0
                : -1;
+#pragma clang diagnostic pop
   }
 }
 
 static CFArrayRef cfstream_copy_trust_certificates(SecTrustRef secTrust)
 {
-  if (__builtin_available(macOS 12.0, iOS 15.0, *))
+  if (__builtin_available(macOS 12.0, iOS 15.0, *)) {
     return SecTrustCopyCertificateChain(secTrust);
-
-  {
+  } else {
+    /* Required on systems that predate SecTrustCopyCertificateChain. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     CFIndex i, count = SecTrustGetCertificateCount(secTrust);
     CFMutableArrayRef certs =
         CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
@@ -261,6 +266,7 @@ static CFArrayRef cfstream_copy_trust_certificates(SecTrustRef secTrust)
       CFArrayAppendValue(certs, cert);
     }
     return certs;
+#pragma clang diagnostic pop
   }
 }
 #endif
@@ -1552,6 +1558,9 @@ int mailstream_tls_verify_apple(const carray * chain,
     }
     status = trusted ? 0 : MAILSTREAM_TLS_ERROR_CERTIFICATE;
   } else {
+    /* Required on systems that predate SecTrustEvaluateWithError. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     SecTrustResultType verdict;
     OSStatus error = SecTrustEvaluate(trust, &verdict);
     r->native_error = error;
@@ -1563,6 +1572,7 @@ int mailstream_tls_verify_apple(const carray * chain,
                    ? 0
                    : MAILSTREAM_TLS_ERROR_CERTIFICATE;
     }
+#pragma clang diagnostic pop
   }
   /* Native aggregate errors do not promise a complete set of overridable
    * failures. Preserve native error and do not permit portable exceptions. */
