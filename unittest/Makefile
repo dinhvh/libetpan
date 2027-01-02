@@ -477,5 +477,9 @@ clean:
 check-windows-write-wait:
 	CC="$(CC)" python3 mailstream-ssl/test_windows_write_wait.py
 
-mailstream-ssl/policy_test: mailstream-ssl/policy_test.c $(TOP)/config.h $(wildcard $(TOP)/src/.libs/libetpan.a) $(LIBETPAN_TEST_DEPENDENCY)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDLIBS) -o $@
+# This test exercises private TLS helpers, which are not exported by the shared
+# library. The libtool convenience archive exists in shared-only builds too.
+TLS_POLICY_TEST_ARCHIVE = $(TOP)/src/data-types/.libs/libdata-types.a
+
+mailstream-ssl/policy_test: mailstream-ssl/policy_test.c $(TOP)/config.h $(wildcard $(TLS_POLICY_TEST_ARCHIVE)) $(LIBETPAN_TEST_DEPENDENCY)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(TLS_POLICY_TEST_ARCHIVE) $(LDLIBS) -o $@
