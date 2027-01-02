@@ -6,7 +6,7 @@ on:
 
 jobs:
   ios:
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
 
@@ -28,7 +28,7 @@ jobs:
           path: |
             build-mac/dependencies/build/*.xcframework
             build-mac/dependencies/build/openssl/macos-universal
-          key: ${{ github.workflow }}-macos-26-${{ runner.arch }}-libetpan-dependencies-${{ steps.dependency-key.outputs.value }}-${{ hashFiles('.gitmodules') }}
+          key: ${{ github.workflow }}-xcode-27-${{ runner.arch }}-libetpan-dependencies-${{ steps.dependency-key.outputs.value }}-${{ hashFiles('.gitmodules') }}
 
       - name: Prepare
         run: |
